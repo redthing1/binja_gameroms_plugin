@@ -196,46 +196,38 @@ def apply_relocations(
     resolve_symbol: Callable[[int], int | None],
     base_addr: int,
     is_aarch32: bool,
-) -> None:
-    # Apply REL/RELA
+) -> dict[int, int]:
+    """Apply fixups and map resolved GOT/PLT addresses to symbol indices."""
+    if is_aarch32:
+        width = 4
+        relative, absolute = R_ARM_RELATIVE, R_ARM_ABS32
+        slot_types = (R_ARM_GLOB_DAT, R_ARM_JUMP_SLOT)
+    else:
+        width = 8
+        relative, absolute = R_AARCH64_RELATIVE, R_AARCH64_ABS64
+        slot_types = (R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT)
+
+    slots: dict[int, int] = {}
     for reloc in relocs.relocs + relocs.plt_relocs:
         addr = base_addr + reloc.offset
-        if is_aarch32:
-            if reloc.r_type == R_ARM_RELATIVE:
-                original = int.from_bytes(bv.read(addr, 4), "little")
-                bv.write(
-                    addr,
-                    (original + base_addr).to_bytes(4, "little"),
-                    except_on_relocation=False,
-                )
-            elif reloc.r_type in (R_ARM_GLOB_DAT, R_ARM_JUMP_SLOT, R_ARM_ABS32):
-                sym_val = resolve_symbol(reloc.sym_index)
-                if sym_val is None:
-                    continue
-                bv.write(
-                    addr, int(sym_val).to_bytes(4, "little"), except_on_relocation=False
-                )
+        is_slot = reloc.r_type in slot_types
+        if reloc.r_type == relative:
+            addend = reloc.addend
+            if is_aarch32:
+                addend = int.from_bytes(bv.read(addr, width), "little")
+            value = base_addr + addend
+        elif is_slot or reloc.r_type == absolute:
+            target = resolve_symbol(reloc.sym_index)
+            if target is None:
+                continue
+            value = target if is_aarch32 else target + reloc.addend
         else:
-            if reloc.r_type == R_AARCH64_RELATIVE:
-                bv.write(
-                    addr,
-                    int(base_addr + reloc.addend).to_bytes(8, "little", signed=False),
-                    except_on_relocation=False,
-                )
-            elif reloc.r_type in (
-                R_AARCH64_GLOB_DAT,
-                R_AARCH64_JUMP_SLOT,
-                R_AARCH64_ABS64,
-            ):
-                sym_val = resolve_symbol(reloc.sym_index)
-                if sym_val is None:
-                    continue
-                value = int(sym_val + reloc.addend)
-                bv.write(
-                    addr,
-                    value.to_bytes(8, "little", signed=False),
-                    except_on_relocation=False,
-                )
+            continue
+        written = bv.write(
+            addr, value.to_bytes(width, "little"), except_on_relocation=False
+        )
+        if is_slot and written == width:
+            slots[addr] = reloc.sym_index
 
     # Apply RELR (aarch64)
     if not is_aarch32:
@@ -247,3 +239,4 @@ def apply_relocations(
                 int(base_addr + original).to_bytes(8, "little", signed=False),
                 except_on_relocation=False,
             )
+    return slots

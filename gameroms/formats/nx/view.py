@@ -11,6 +11,7 @@ from binaryninja import (
     SymbolType,
     Type,
     log_error,
+    log_warn,
 )
 
 from ...core.tags import add_tag
@@ -37,6 +38,7 @@ from .dynamic import (
     DT_SYMENT,
     DT_SYMTAB,
     DynamicEntry,
+    ElfSymbol,
     STT_FUNC,
     STT_OBJECT,
     STT_SECTION,
@@ -46,8 +48,9 @@ from .dynamic import (
     parse_dynsym,
     symbol_table_size,
 )
-from .mod0 import Mod0ParseError, parse_mod0
+from .mod0 import parse_mod0
 from .reloc import RelocationBundle, apply_relocations, parse_relocations
+from .unwind import function_starts
 
 
 class SwitchNxExeView(BaseRomView):
@@ -190,15 +193,26 @@ class SwitchNxExeView(BaseRomView):
                 base_addr, image, dyn_entries, relocs, mod0, is_aarch32
             )
 
-            apply_relocations(
-                self,
-                relocs,
-                lambda idx: sym_values.get(idx),
-                base_addr,
-                is_aarch32,
+            slots = apply_relocations(
+                self, relocs, sym_values.get, base_addr, is_aarch32
             )
+            self._define_import_slots(slots, dynsyms)
 
             self._define_dynstr_strings(base_addr, image, dyn_entries)
+            if not is_aarch32:
+                try:
+                    starts = function_starts(
+                        image,
+                        mod0.eh_frame_hdr_start,
+                        mod0.eh_frame_hdr_end,
+                        text_off,
+                        text_off + text_size,
+                    )
+                except ValueError as exc:
+                    log_warn(f"[NXEXE] skipping unwind function starts: {exc}")
+                else:
+                    for start in starts:
+                        self.add_function(base_addr + start, plat=self.platform)
 
             return True
         except Exception as exc:
@@ -380,7 +394,7 @@ class SwitchNxExeView(BaseRomView):
                     self.define_data_var(addr, Type.array(Type.char(), length))
             cursor = end + 1
 
-    def _define_symbols(self, base_addr: int, symbols: list) -> dict[int, int]:
+    def _define_symbols(self, base_addr: int, symbols: list[ElfSymbol]) -> dict[int, int]:
         sym_values: dict[int, int] = {}
         undefined = [s for s in symbols if s.is_undef and s.name]
         ext_base = None
@@ -445,6 +459,16 @@ class SwitchNxExeView(BaseRomView):
                     plat=self.platform,
                 )
         return sym_values
+
+    def _define_import_slots(self, slots: dict[int, int], symbols: list[ElfSymbol]) -> None:
+        pointer = Type.pointer(self.arch, Type.void())
+        for addr, index in slots.items():
+            symbol = symbols[index]
+            if symbol.is_undef:
+                self.define_auto_symbol(
+                    Symbol(SymbolType.ImportAddressSymbol, addr, symbol.name)
+                )
+                self.define_data_var(addr, pointer)
 
     def _add_got_plt_sections(
         self,
