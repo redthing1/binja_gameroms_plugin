@@ -25,6 +25,7 @@ from gameroms.formats.ctr.parse import (
     choose_code_layout,
     iter_exefs_entries,
     parse_exefs_header,
+    parse_exheader_aci,
     parse_exheader_sci,
     parse_ncch_header,
 )
@@ -355,6 +356,7 @@ def main() -> int:
 
         exhdr = _extract_exheader(f, header, exhdr_size, encrypted, key0)
         sci = parse_exheader_sci(exhdr)
+        aci = parse_exheader_aci(exhdr) if len(exhdr) >= 0x400 else None
 
         exefs_hdr, exefs_offset = _extract_exefs_header(
             f, header, block_size, encrypted, key0
@@ -397,6 +399,17 @@ def main() -> int:
             "layout": layout.layout,
             "code_size": len(code_blob),
         }
+        if aci is not None:
+            meta["aci"] = {
+                "core_version": aci.core_version,
+                "ideal_processor": aci.ideal_processor,
+                "affinity_mask": aci.affinity_mask,
+                "old3ds_system_mode": aci.old3ds_system_mode,
+                "new3ds_system_mode": aci.new3ds_system_mode,
+                "priority": aci.priority,
+                "services": list(aci.services),
+                "allowed_svcs": list(aci.allowed_svcs),
+            }
 
         _write_cxiexe(output_path, meta, code_blob)
 

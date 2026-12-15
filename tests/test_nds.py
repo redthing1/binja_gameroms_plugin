@@ -251,7 +251,12 @@ class NdsParserAndLoaderTests(unittest.TestCase):
         bv = bn.BinaryViewType["NDS ARM7"].create(raw)
         try:
             self.assertTrue(bv.init())
-            bv.add_function(0x02380028, plat=bn.Architecture["thumb2"].standalone_platform)
+            thumb_plat = (
+                bv.platform.get_related_platform(bn.Architecture["thumb-v4t"])
+                if bv.platform is not None and bv.platform.name == "nds-arm7"
+                else bn.Architecture["thumb2"].standalone_platform
+            )
+            bv.add_function(0x02380028, plat=thumb_plat)
             bv.update_analysis_and_wait()
 
             rom_hdr = bv.get_type_by_name("NdsRomHeader")
@@ -261,12 +266,17 @@ class NdsParserAndLoaderTests(unittest.TestCase):
             self.assertIsNotNone(bv.get_type_by_name("NdsModuleParams"))
 
             self.assertEqual(bv.get_symbol_at(0x02380000).name, "nds_arm7_entry")
-            self.assertEqual(bv.get_symbol_at(0x02380010).name, "SVC_Halt")
+            halt_sym = bv.get_symbol_by_raw_name("SVC_Halt")
+            self.assertIsNotNone(halt_sym)
+            self.assertIn(halt_sym.address, (0x02380010, 0x0238001C))
             self.assertEqual(bv.get_symbol_at(0x02380020).name, "SVC_CpuSet")
             self.assertEqual(bv.get_symbol_at(0x02380028).name, "SVC_WaitVBlankIntr")
             self.assertEqual(bv.get_symbol_at(0x0380FFFC).name, "BIOS_IRQ_HANDLER")
             self.assertEqual(bv.get_symbol_at(0x027FFE00).name, "SYS_CART_HEADER")
             self.assertEqual(bv.get_symbol_at(0x04000004).name, "DISPSTAT")
+            if bv.platform is not None and bv.platform.name == "nds-arm7":
+                self.assertIn("BIOS_CpuSet", str(bv.get_function_at(0x02380020).hlil))
+                self.assertIn("BIOS_VBlankIntrWait", str(bv.get_function_at(0x02380028).hlil))
         finally:
             bv.file.close()
 

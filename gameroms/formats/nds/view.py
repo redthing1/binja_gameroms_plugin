@@ -663,9 +663,6 @@ class NdsArm7View(NdsViewBase):
 def _on_nds_initial_analysis_complete(bv) -> None:
     if bv.file.has_database:
         return
-    plat_name = bv.platform.name if bv.platform is not None else ""
-    if plat_name in ("nds-arm9", "nds-arm9-thumb", "nds-arm7", "nds-arm7-thumb"):
-        return
     if bv.view_type == NdsArm9View.name:
         annotate_bios_swi_stubs(bv, "ARM9")
     elif bv.view_type == NdsArm7View.name:

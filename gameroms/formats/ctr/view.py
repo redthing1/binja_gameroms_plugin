@@ -4,7 +4,7 @@ import json
 import struct
 
 from binaryninja import (
-    Architecture,
+    MetadataStoreFlag,
     SectionSemantics,
     SegmentFlag,
     Symbol,
@@ -12,6 +12,7 @@ from binaryninja import (
     log_error,
 )
 
+from ...core.platform import select_platform
 from ...core.tags import add_tag
 from ...core.view_base import BaseRomView
 from .mmio import ctr_mmio_regions, ctr_mmio_registers
@@ -35,8 +36,7 @@ class CtrCxiExeView(BaseRomView):
 
     def init(self) -> bool:
         try:
-            self.arch = Architecture["armv7"]
-            self.platform = self.arch.standalone_platform
+            self.arch, self.platform, is_native = select_platform("ctr-arm11", "armv7")
 
             header = self.raw.read(0, CXIEXE_HEADER_STRUCT.size)
             magic, version, json_len, blob_len, _ = CXIEXE_HEADER_STRUCT.unpack(header)
@@ -129,6 +129,20 @@ class CtrCxiExeView(BaseRomView):
                 )
                 add_tag(self, bss_addr, "Region", "CXI .bss")
 
+            if is_native and text_size:
+                self.store_metadata(
+                    "armgame.context",
+                    {
+                        "version": 1,
+                        "console": "ctr",
+                        "abi_float": "hard",
+                        "code_ranges": [[text_addr, text_addr + text_size]],
+                    },
+                    MetadataStoreFlag.MetadataStorePersistent,
+                )
+
+            self._annotate_exheader(meta, entry)
+
             self._entry_point = entry
             self.add_entry_point(entry, self.platform)
             self.define_auto_symbol_and_var_or_function(
@@ -148,6 +162,44 @@ class CtrCxiExeView(BaseRomView):
         except Exception as exc:
             log_error(f"[3DS CXI] init failed: {exc}")
             return False
+
+    def _annotate_exheader(self, meta: dict, entry: int) -> None:
+        info: dict[str, object] = {}
+        title = meta.get("title")
+        product_code = meta.get("product_code")
+        program_id = meta.get("program_id")
+        stack_size = meta.get("stack_size")
+
+        summary_parts: list[str] = []
+        if isinstance(title, str) and title:
+            info["title"] = title
+            summary_parts.append(f"title={title}")
+        if isinstance(product_code, str) and product_code:
+            info["product_code"] = product_code
+            summary_parts.append(f"code={product_code}")
+        if isinstance(program_id, int):
+            info["program_id"] = program_id
+            summary_parts.append(f"pid=0x{program_id:016X}")
+        if isinstance(stack_size, int):
+            info["stack_size"] = stack_size
+            summary_parts.append(f"stack=0x{stack_size:X}")
+        if summary_parts:
+            add_tag(self, entry, "ExHeader", ", ".join(summary_parts))
+
+        aci = meta.get("aci")
+        if isinstance(aci, dict):
+            info["aci"] = aci
+            services = aci.get("services")
+            if isinstance(services, list) and services:
+                add_tag(self, entry, "ExHeader", f"services={','.join(str(s) for s in services)}")
+            allowed_svcs = aci.get("allowed_svcs")
+            if isinstance(allowed_svcs, list) and allowed_svcs:
+                add_tag(self, entry, "ExHeader", f"allowed_svcs={len(allowed_svcs)}")
+
+        if info:
+            self.store_metadata(
+                "ctr.exheader", info, MetadataStoreFlag.MetadataStorePersistent
+            )
 
 
 CtrCxiExeView.register()

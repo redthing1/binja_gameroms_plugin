@@ -281,7 +281,9 @@ def _extract_swi_wrapper_number(func) -> int | None:
     )
     if arch is not None and arch.name.startswith("thumb"):
         return swi_imm & 0xFF
-    return (swi_imm >> 16) & 0xFF
+    if swi_imm >= 0x10000 and (swi_imm & 0xFFFF) == 0:
+        return (swi_imm >> 16) & 0xFF
+    return swi_imm & 0xFF
 
 
 def annotate_bios_swi_stubs(bv: BinaryView, cpu: str) -> int:

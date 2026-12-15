@@ -62,6 +62,20 @@ class ExHeaderSci:
 
 
 @dataclass(frozen=True)
+class ExHeaderAci:
+    program_id: int
+    core_version: int
+    ideal_processor: int
+    affinity_mask: int
+    old3ds_system_mode: int
+    new3ds_system_mode: int
+    priority: int
+    services: tuple[str, ...]
+    allowed_svcs: tuple[int, ...]
+    kernel_caps: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class ExeFsFileEntry:
     name: str
     offset: int
@@ -192,6 +206,68 @@ def parse_exheader_sci(buf: bytes) -> ExHeaderSci:
         stack_size=stack_size,
         save_data_size=save_data_size,
         jump_id=jump_id,
+    )
+
+
+def parse_exheader_aci(buf: bytes) -> ExHeaderAci:
+    """Parse 3DS ExHeader ARM11 Local System / Kernel ACI block (offset 0x200..0x400)."""
+    if len(buf) < 0x400:
+        raise ValueError("ExHeader ACI buffer too small")
+
+    aci = buf[0x200:0x400]
+    program_id = _u64le(aci, 0x00)
+    core_version = _u32le(aci, 0x08)
+    flag1 = aci[0x0C]
+    flag2 = aci[0x0D]
+    flag0 = aci[0x0E]
+    priority = aci[0x0F]
+
+    ideal_processor = flag0 & 0x3
+    affinity_mask = (flag0 >> 2) & 0x3
+    old3ds_system_mode = (flag0 >> 4) & 0xF
+    new3ds_system_mode = flag2 & 0xF
+    _ = flag1
+
+    services: list[str] = []
+    # ARM11 Local System Capabilities: Service Access Control at ACI + 0x50 (32 * 8 bytes;
+    # firmware 9.3+ allows 2 extra entries at +0x150).
+    for i in range(34):
+        off = 0x50 + i * 8
+        if off + 8 > 0x160:
+            break
+        raw_name = aci[off : off + 8].split(b"\x00", 1)[0]
+        if raw_name:
+            services.append(raw_name.decode("ascii", "replace"))
+
+    # ARM11 Kernel Capabilities: 28 * u32 descriptors at ACI + 0x170..0x1E0.
+    kernel_caps: list[int] = []
+    allowed_svcs: list[int] = []
+    for i in range(28):
+        cap = _u32le(aci, 0x170 + i * 4)
+        if cap == 0xFFFFFFFF:
+            continue
+        kernel_caps.append(cap)
+        # SVC access mask descriptor: top 5 bits == 0b11110 (0xF0000000..0xF7FFFFFF).
+        if (cap & 0xF8000000) == 0xF0000000:
+            group = (cap >> 24) & 0x7
+            mask = cap & 0x00FFFFFF
+            for bit in range(24):
+                if mask & (1 << bit):
+                    svc_num = group * 24 + bit
+                    if svc_num < 0x80:
+                        allowed_svcs.append(svc_num)
+
+    return ExHeaderAci(
+        program_id=program_id,
+        core_version=core_version,
+        ideal_processor=ideal_processor,
+        affinity_mask=affinity_mask,
+        old3ds_system_mode=old3ds_system_mode,
+        new3ds_system_mode=new3ds_system_mode,
+        priority=priority,
+        services=tuple(services),
+        allowed_svcs=tuple(sorted(set(allowed_svcs))),
+        kernel_caps=tuple(kernel_caps),
     )
 
 
