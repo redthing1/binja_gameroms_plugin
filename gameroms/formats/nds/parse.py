@@ -4,13 +4,19 @@ from dataclasses import dataclass, field
 import struct
 from typing import Optional
 
-from binaryninja import BinaryView, log_error
-
 NDS_HEADER_SIZE = 0x160
+NDS_EXT_HEADER_SIZE = 0x200
 
+NITRO_FOOTER_MAGIC = 0xDEC00621
 NITRO_SDK_MODULE_PARAMS_MAGIC = b"\x21\x06\xc0\xde\xde\xc0\x06\x21"
 NITRO_SDK_MODULE_PARAMS_SIZE = 36
 NITRO_SDK_MODULE_PARAMS_MAGIC_OFFSET = 0x1C
+
+# ARM7 NitroSDK do_autoload core sequence:
+#   ldr r1, [r0]       ; 0xe5901000
+#   ldr r2, [r0, #4]   ; 0xe5902004
+#   ldr r3, [r0, #8]   ; 0xe5903008
+_ARM7_DO_AUTOLOAD_SEQ = struct.pack("<3I", 0xE5901000, 0xE5902004, 0xE5903008)
 
 
 def crc16(data: bytes) -> int:
@@ -25,8 +31,26 @@ def crc16(data: bytes) -> int:
     return crc & 0xFFFF
 
 
+def read_bytes(source, offset: int, length: int) -> bytes:
+    if length <= 0:
+        return b""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source[offset : offset + length])
+    return source.read(offset, length)
+
+
+def source_length(source) -> int:
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return len(source)
+    return source.length
+
+
 @dataclass(frozen=True)
 class NdsHeader:
+    title: str
+    game_code: str
+    maker_code: str
+    unit_code: int
     arm9_rom_offset: int
     arm9_entry_address: int
     arm9_ram_address: int
@@ -43,8 +67,14 @@ class NdsHeader:
     arm9_overlay_size: int
     arm7_overlay_offset: int
     arm7_overlay_size: int
-    arm9_bss_size: int = 0
-    arm7_bss_size: int = 0
+    arm9_autoload_hook: int = 0
+    arm7_autoload_hook: int = 0
+    total_rom_size: int = 0
+    header_size: int = 0
+
+    @property
+    def is_dsi(self) -> bool:
+        return bool(self.unit_code & 0x02)
 
 
 @dataclass(frozen=True)
@@ -57,7 +87,7 @@ class NdsOverlayEntry:
     static_initializer_end_address: int
     file_id: int
     flags: int
-    compressed_offset: int
+    compressed_size: int
     is_compressed: bool
     has_auth_code: bool
 
@@ -74,28 +104,31 @@ class NdsFatEntry:
 
 
 @dataclass(frozen=True)
-class NdsRom:
-    header: NdsHeader
-    arm9_overlay_table: Optional[NdsOverlayTable]
-    arm7_overlay_table: Optional[NdsOverlayTable]
-    fat_entries: list[NdsFatEntry]
+class ModuleParamsInfo:
+    offset: int
+    autoload_list_start: int
+    autoload_list_end: int
+    autoload_start: int
+    bss_start: int
+    bss_end: int
+    compressed_static_end: int
+    sdk_version: int = 0
 
 
 @dataclass(frozen=True)
-class ModuleParamsInfo:
-    autoload_end_addr: int
-    compressed_static_end_marker: int
-    bss_start: int
-    bss_end: int
+class AutoloadEntry:
+    vma: int
+    size: int
+    bss_size: int
+    static_init: int = 0
 
 
-def is_valid_nds(data: BinaryView) -> bool:
-    header = data.read(0, NDS_HEADER_SIZE)
+def is_valid_nds(data) -> bool:
+    header = read_bytes(data, 0, NDS_HEADER_SIZE)
     if len(header) < NDS_HEADER_SIZE:
         return False
     try:
-        logo_crc = struct.unpack_from("<H", header, 0x15C)[0]
-        header_crc = struct.unpack_from("<H", header, 0x15E)[0]
+        logo_crc, header_crc = struct.unpack_from("<2H", header, 0x15C)
     except struct.error:
         return False
     return logo_crc == crc16(header[0xC0:0x15C]) and header_crc == crc16(
@@ -103,44 +136,59 @@ def is_valid_nds(data: BinaryView) -> bool:
     )
 
 
-def parse_header(data: BinaryView) -> Optional[NdsHeader]:
-    header = data.read(0, 0x200)
+def parse_header(data) -> Optional[NdsHeader]:
+    header = read_bytes(data, 0, NDS_EXT_HEADER_SIZE)
     if len(header) < NDS_HEADER_SIZE:
         return None
     try:
-        return NdsHeader(
-            arm9_rom_offset=struct.unpack_from("<I", header, 0x20)[0],
-            arm9_entry_address=struct.unpack_from("<I", header, 0x24)[0],
-            arm9_ram_address=struct.unpack_from("<I", header, 0x28)[0],
-            arm9_size=struct.unpack_from("<I", header, 0x2C)[0],
-            arm7_rom_offset=struct.unpack_from("<I", header, 0x30)[0],
-            arm7_entry_address=struct.unpack_from("<I", header, 0x34)[0],
-            arm7_ram_address=struct.unpack_from("<I", header, 0x38)[0],
-            arm7_size=struct.unpack_from("<I", header, 0x3C)[0],
-            fnt_offset=struct.unpack_from("<I", header, 0x40)[0],
-            fnt_size=struct.unpack_from("<I", header, 0x44)[0],
-            fat_offset=struct.unpack_from("<I", header, 0x48)[0],
-            fat_size=struct.unpack_from("<I", header, 0x4C)[0],
-            arm9_overlay_offset=struct.unpack_from("<I", header, 0x50)[0],
-            arm9_overlay_size=struct.unpack_from("<I", header, 0x54)[0],
-            arm7_overlay_offset=struct.unpack_from("<I", header, 0x58)[0],
-            arm7_overlay_size=struct.unpack_from("<I", header, 0x5C)[0],
+        title = header[0x00:0x0C].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        game_code = header[0x0C:0x10].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        maker_code = header[0x10:0x12].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        unit_code = header[0x12]
+        arm9_rom_offset, arm9_entry_address, arm9_ram_address, arm9_size = (
+            struct.unpack_from("<4I", header, 0x20)
         )
-    except struct.error as exc:
-        log_error(f"[NDS] header parse failed: {exc}")
+        arm7_rom_offset, arm7_entry_address, arm7_ram_address, arm7_size = (
+            struct.unpack_from("<4I", header, 0x30)
+        )
+        fnt_offset, fnt_size, fat_offset, fat_size = struct.unpack_from(
+            "<4I", header, 0x40
+        )
+        arm9_overlay_offset, arm9_overlay_size, arm7_overlay_offset, arm7_overlay_size = (
+            struct.unpack_from("<4I", header, 0x50)
+        )
+        arm9_autoload_hook, arm7_autoload_hook = struct.unpack_from(
+            "<2I", header, 0x70
+        )
+        total_rom_size, header_size = struct.unpack_from("<2I", header, 0x80)
+        return NdsHeader(
+            title=title,
+            game_code=game_code,
+            maker_code=maker_code,
+            unit_code=unit_code,
+            arm9_rom_offset=arm9_rom_offset,
+            arm9_entry_address=arm9_entry_address,
+            arm9_ram_address=arm9_ram_address,
+            arm9_size=arm9_size,
+            arm7_rom_offset=arm7_rom_offset,
+            arm7_entry_address=arm7_entry_address,
+            arm7_ram_address=arm7_ram_address,
+            arm7_size=arm7_size,
+            fnt_offset=fnt_offset,
+            fnt_size=fnt_size,
+            fat_offset=fat_offset,
+            fat_size=fat_size,
+            arm9_overlay_offset=arm9_overlay_offset,
+            arm9_overlay_size=arm9_overlay_size,
+            arm7_overlay_offset=arm7_overlay_offset,
+            arm7_overlay_size=arm7_overlay_size,
+            arm9_autoload_hook=arm9_autoload_hook,
+            arm7_autoload_hook=arm7_autoload_hook,
+            total_rom_size=total_rom_size,
+            header_size=header_size,
+        )
+    except struct.error:
         return None
-
-
-def read_overlay_table(
-    raw: BinaryView, offset: int, size: int
-) -> Optional[NdsOverlayTable]:
-    if offset == 0 or size == 0:
-        return None
-    if offset + size > raw.length:
-        log_error(f"[NDS] overlay table out of bounds (0x{offset:x}+0x{size:x})")
-        return None
-    data = raw.read(offset, size)
-    return parse_overlay_table(data)
 
 
 def parse_overlay_table(data: bytes) -> Optional[NdsOverlayTable]:
@@ -148,105 +196,215 @@ def parse_overlay_table(data: bytes) -> Optional[NdsOverlayTable]:
     if len(data) < entry_size:
         return None
     entries: list[NdsOverlayEntry] = []
-    num_entries = len(data) // entry_size
-    for i in range(num_entries):
-        base = i * entry_size
-        try:
-            flags = struct.unpack_from("<I", data, base + 28)[0]
-            flag_byte = (flags >> 24) & 0xFF
-            compressed_offset = flags & 0x00FFFFFF
-            entries.append(
-                NdsOverlayEntry(
-                    overlay_id=struct.unpack_from("<I", data, base + 0)[0],
-                    ram_address=struct.unpack_from("<I", data, base + 4)[0],
-                    ram_size=struct.unpack_from("<I", data, base + 8)[0],
-                    bss_size=struct.unpack_from("<I", data, base + 12)[0],
-                    static_initializer_start_address=struct.unpack_from(
-                        "<I", data, base + 16
-                    )[0],
-                    static_initializer_end_address=struct.unpack_from(
-                        "<I", data, base + 20
-                    )[0],
-                    file_id=struct.unpack_from("<I", data, base + 24)[0],
-                    flags=flags,
-                    compressed_offset=compressed_offset,
-                    is_compressed=bool(flag_byte & 0x1),
-                    has_auth_code=bool(flag_byte & 0x2),
-                )
+    for base in range(0, len(data) - (len(data) % entry_size), entry_size):
+        (
+            overlay_id,
+            ram_address,
+            ram_size,
+            bss_size,
+            sinit_start,
+            sinit_end,
+            file_id,
+            flags,
+        ) = struct.unpack_from("<8I", data, base)
+        flag_byte = (flags >> 24) & 0xFF
+        entries.append(
+            NdsOverlayEntry(
+                overlay_id=overlay_id,
+                ram_address=ram_address,
+                ram_size=ram_size,
+                bss_size=bss_size,
+                static_initializer_start_address=sinit_start,
+                static_initializer_end_address=sinit_end,
+                file_id=file_id,
+                flags=flags,
+                compressed_size=flags & 0x00FFFFFF,
+                is_compressed=bool(flag_byte & 0x1),
+                has_auth_code=bool(flag_byte & 0x2),
             )
-        except struct.error as exc:
-            log_error(f"[NDS] overlay entry parse failed at index {i}: {exc}")
-            return None
+        )
     return NdsOverlayTable(entries=entries)
 
 
-def read_fat(raw: BinaryView, offset: int, size: int) -> list[NdsFatEntry]:
-    if offset == 0 or size == 0:
-        return []
-    if offset + size > raw.length:
-        log_error(f"[NDS] FAT out of bounds (0x{offset:x}+0x{size:x})")
-        return []
-    data = raw.read(offset, size)
+def read_overlay_table(raw, offset: int, size: int) -> Optional[NdsOverlayTable]:
+    if offset == 0 or size == 0 or offset + size > source_length(raw):
+        return None
+    return parse_overlay_table(read_bytes(raw, offset, size))
+
+
+def parse_fat(data: bytes) -> list[NdsFatEntry]:
     entries: list[NdsFatEntry] = []
-    entry_size = 8
-    num_entries = len(data) // entry_size
-    for i in range(num_entries):
-        base = i * entry_size
-        try:
-            start = struct.unpack_from("<I", data, base)[0]
-            end = struct.unpack_from("<I", data, base + 4)[0]
-            entries.append(NdsFatEntry(start_address=start, end_address=end))
-        except struct.error as exc:
-            log_error(f"[NDS] FAT parse failed at index {i}: {exc}")
-            break
+    for base in range(0, len(data) - (len(data) % 8), 8):
+        start, end = struct.unpack_from("<2I", data, base)
+        entries.append(NdsFatEntry(start_address=start, end_address=end))
     return entries
 
 
-def read_nds(raw: BinaryView) -> Optional[NdsRom]:
-    header = parse_header(raw)
-    if header is None:
+def read_fat(raw, offset: int, size: int) -> list[NdsFatEntry]:
+    if offset == 0 or size == 0 or offset + size > source_length(raw):
+        return []
+    return parse_fat(read_bytes(raw, offset, size))
+
+
+def parse_nitro_footer(footer_bytes: bytes) -> Optional[int]:
+    """Parse the 12-byte Nitro footer immediately following arm9.bin in ROM.
+
+    Returns the offset of _start_ModuleParams within arm9.bin if present.
+    """
+    if len(footer_bytes) < 12:
         return None
-    arm9_ovt = read_overlay_table(
-        raw, header.arm9_overlay_offset, header.arm9_overlay_size
-    )
-    arm7_ovt = read_overlay_table(
-        raw, header.arm7_overlay_offset, header.arm7_overlay_size
-    )
-    fat_entries = read_fat(raw, header.fat_offset, header.fat_size)
-    return NdsRom(
-        header=header,
-        arm9_overlay_table=arm9_ovt,
-        arm7_overlay_table=arm7_ovt,
-        fat_entries=fat_entries,
+    magic, module_params_offset, _ = struct.unpack_from("<3I", footer_bytes, 0)
+    if magic != NITRO_FOOTER_MAGIC:
+        return None
+    return module_params_offset
+
+
+def _parse_module_params_at(data: bytes, offset: int) -> Optional[ModuleParamsInfo]:
+    if offset < 0 or offset + 24 > len(data):
+        return None
+    (
+        autoload_list_start,
+        autoload_list_end,
+        autoload_start,
+        bss_start,
+        bss_end,
+        compressed_static_end,
+    ) = struct.unpack_from("<6I", data, offset)
+    sdk_version = 0
+    if (
+        offset + NITRO_SDK_MODULE_PARAMS_SIZE <= len(data)
+        and data[
+            offset + NITRO_SDK_MODULE_PARAMS_MAGIC_OFFSET : offset
+            + NITRO_SDK_MODULE_PARAMS_SIZE
+        ]
+        == NITRO_SDK_MODULE_PARAMS_MAGIC
+    ):
+        sdk_version = struct.unpack_from("<I", data, offset + 24)[0]
+    return ModuleParamsInfo(
+        offset=offset,
+        autoload_list_start=autoload_list_start,
+        autoload_list_end=autoload_list_end,
+        autoload_start=autoload_start,
+        bss_start=bss_start,
+        bss_end=bss_end,
+        compressed_static_end=compressed_static_end,
+        sdk_version=sdk_version,
     )
 
 
-def find_module_params(data: bytes) -> Optional[int]:
-    idx = data.find(NITRO_SDK_MODULE_PARAMS_MAGIC)
+def find_arm9_module_params(
+    arm9_raw: bytes, footer_bytes: bytes = b""
+) -> Optional[ModuleParamsInfo]:
+    """Locate ARM9 _start_ModuleParams via the Nitro footer or magic signature."""
+    footer_offset = parse_nitro_footer(footer_bytes)
+    if footer_offset is not None:
+        info = _parse_module_params_at(arm9_raw, footer_offset)
+        if info is not None:
+            return info
+
+    idx = arm9_raw.find(NITRO_SDK_MODULE_PARAMS_MAGIC)
     if idx == -1:
         return None
     start = idx - NITRO_SDK_MODULE_PARAMS_MAGIC_OFFSET
-    if start < 0:
+    if start < 0 or start + NITRO_SDK_MODULE_PARAMS_SIZE > len(arm9_raw):
         return None
-    if start + NITRO_SDK_MODULE_PARAMS_SIZE > len(data):
-        return None
-    return start
+    return _parse_module_params_at(arm9_raw, start)
 
 
-def parse_module_params(data: bytes) -> Optional[ModuleParamsInfo]:
-    offset = find_module_params(data)
-    if offset is None:
+def parse_autoload_entries(
+    data: bytes, ram_address: int, params: ModuleParamsInfo
+) -> Optional[list[AutoloadEntry]]:
+    """Parse and mathematically validate NitroSDK autoload entries (12-byte or 16-byte)."""
+    al_start = params.autoload_list_start
+    al_end = params.autoload_list_end
+    al_src = params.autoload_start
+    if not (ram_address <= al_src <= al_start <= al_end <= ram_address + len(data)):
         return None
-    try:
-        autoload_end = struct.unpack_from("<I", data, offset + 8)[0]
-        bss_start = struct.unpack_from("<I", data, offset + 12)[0]
-        bss_end = struct.unpack_from("<I", data, offset + 16)[0]
-        compressed_static_end = struct.unpack_from("<I", data, offset + 20)[0]
-        return ModuleParamsInfo(
-            autoload_end_addr=autoload_end,
-            compressed_static_end_marker=compressed_static_end,
-            bss_start=bss_start,
-            bss_end=bss_end,
-        )
-    except struct.error:
-        return None
+
+    table_size = al_end - al_start
+    payload_size = al_start - al_src
+    if table_size == 0:
+        return [] if payload_size == 0 else None
+
+    al_off = al_start - ram_address
+    table_bytes = data[al_off : al_off + table_size]
+
+    # Try standard 12-byte entries (vma, size, bss_size) first, then 16-byte TWL/SDK5 entries.
+    for entry_size in (12, 16):
+        if table_size % entry_size != 0:
+            continue
+        entries: list[AutoloadEntry] = []
+        total = 0
+        valid = True
+        for off in range(0, table_size, entry_size):
+            if entry_size == 12:
+                vma, size, bss_size = struct.unpack_from("<3I", table_bytes, off)
+                static_init = 0
+            else:
+                vma, size, static_init, bss_size = struct.unpack_from(
+                    "<4I", table_bytes, off
+                )
+            if (
+                vma >= 0x10000000
+                or (vma & 3) != 0
+                or (vma == 0 and size == 0 and bss_size == 0)
+                or size > len(data)
+                or bss_size > 0x04000000
+            ):
+                valid = False
+                break
+            entries.append(
+                AutoloadEntry(
+                    vma=vma, size=size, bss_size=bss_size, static_init=static_init
+                )
+            )
+            total += size
+        if valid and total == payload_size:
+            return entries
+    return None
+
+
+def find_arm7_module_params(
+    arm7_data: bytes, ram_address: int, autoload_hook: int = 0
+) -> Optional[ModuleParamsInfo]:
+    """Locate ARM7 _start_ModuleParams via the autoload hook or do_autoload sequence."""
+    candidates: list[int] = []
+
+    # 1. NitroSDK places the pointer to _start_ModuleParams immediately before autoload_hook.
+    if ram_address + 4 <= autoload_hook <= ram_address + len(arm7_data):
+        hook_off = autoload_hook - ram_address
+        ptr = struct.unpack_from("<I", arm7_data, hook_off - 4)[0]
+        if ram_address <= ptr < ram_address + len(arm7_data):
+            candidates.append(ptr - ram_address)
+
+    # 2. Fallback: find `ldr r0, [pc, #imm]` immediately before `ldr r1..r3, [r0, #0..8]`.
+    search_pos = 0
+    while True:
+        seq_idx = arm7_data.find(_ARM7_DO_AUTOLOAD_SEQ, search_pos)
+        if seq_idx == -1:
+            break
+        search_pos = seq_idx + 1
+        if seq_idx < 4 or (seq_idx % 4) != 0:
+            continue
+        ldr_insn = struct.unpack_from("<I", arm7_data, seq_idx - 4)[0]
+        # ARM `ldr r0, [pc, #+/-imm12]`: cond=AL(0xE), 0101 U001 1111 0000 imm12
+        if (ldr_insn & 0xFF7FF000) == 0xE51F0000:
+            imm12 = ldr_insn & 0xFFF
+            up = bool(ldr_insn & 0x00800000)
+            pool_off = (seq_idx - 4) + 8 + (imm12 if up else -imm12)
+            if 0 <= pool_off <= len(arm7_data) - 4:
+                ptr = struct.unpack_from("<I", arm7_data, pool_off)[0]
+                if ram_address <= ptr < ram_address + len(arm7_data):
+                    off = ptr - ram_address
+                    if off not in candidates:
+                        candidates.append(off)
+
+    for off in candidates:
+        params = _parse_module_params_at(arm7_data, off)
+        if params is None:
+            continue
+        # Only accept if the autoload list validates cleanly against the binary size.
+        entries = parse_autoload_entries(arm7_data, ram_address, params)
+        if entries is not None:
+            return params
+    return None

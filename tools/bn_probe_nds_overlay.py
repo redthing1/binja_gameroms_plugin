@@ -31,7 +31,7 @@ def main() -> int:
         sys.path.insert(0, str(repo_root))
 
     import gameroms.formats.nds.view  # noqa: F401
-    from gameroms.formats.nds.decompress import mii_uncompress_backward
+    from gameroms.formats.nds.loader import load_overlay_bytes, overlay_effective_size
     from gameroms.formats.nds.model import read_nds_image
 
     view_type = BinaryViewType[args.view]
@@ -63,11 +63,8 @@ def main() -> int:
             print("overlay id not found")
             return 7
 
-        raw_data = raw.read(entry.file_start, entry.file_size) if entry.file_size > 0 else b""
-        data = raw_data
-        if entry.is_compressed and raw_data:
-            data = mii_uncompress_backward(raw_data)
-        effective_size = entry.ram_size if entry.ram_size > 0 else len(data)
+        data = load_overlay_bytes(nds, entry)
+        effective_size = overlay_effective_size(entry, data)
         read_len = min(args.length, effective_size)
 
         mem_bytes = bv.read(entry.ram_address, read_len)

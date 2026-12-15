@@ -3,16 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from binaryninja import BinaryView, log_error
-
 from .parse import (
-    NdsHeader,
-    NdsOverlayEntry,
-    NdsOverlayTable,
     NdsFatEntry,
+    NdsHeader,
+    NdsOverlayTable,
     parse_header,
-    read_overlay_table,
     read_fat,
+    read_overlay_table,
 )
 
 
@@ -22,6 +19,7 @@ class NdsBinary:
     rom_size: int
     ram_address: int
     entry_address: int
+    autoload_hook: int = 0
 
 
 @dataclass(frozen=True)
@@ -34,7 +32,7 @@ class NdsOverlayInfo:
     static_initializer_end_address: int
     file_id: int
     flags: int
-    compressed_offset: int
+    compressed_size: int
     is_compressed: bool
     has_auth_code: bool
     file_start: int
@@ -44,10 +42,15 @@ class NdsOverlayInfo:
     def file_size(self) -> int:
         return max(0, self.file_end - self.file_start)
 
+    @property
+    def total_ram_size(self) -> int:
+        base = self.ram_size if self.ram_size > 0 else self.file_size
+        return base + max(0, self.bss_size)
+
 
 @dataclass(frozen=True)
 class NdsImage:
-    raw: BinaryView
+    raw: object
     header: NdsHeader
     arm9: NdsBinary
     arm7: NdsBinary
@@ -57,21 +60,14 @@ class NdsImage:
 
 
 def _build_overlay_infos(
-    raw: BinaryView,
     table: Optional[NdsOverlayTable],
     fat_entries: list[NdsFatEntry],
-    label: str,
 ) -> list[NdsOverlayInfo]:
     overlays: list[NdsOverlayInfo] = []
     if table is None:
         return overlays
     for entry in table.entries:
-        if entry.file_id == 0xFFFF:
-            continue
-        if entry.file_id >= len(fat_entries):
-            log_error(
-                f"[NDS] {label} overlay file_id out of FAT bounds: {entry.file_id}"
-            )
+        if entry.file_id == 0xFFFF or entry.file_id >= len(fat_entries):
             continue
         fat = fat_entries[entry.file_id]
         overlays.append(
@@ -84,7 +80,7 @@ def _build_overlay_infos(
                 static_initializer_end_address=entry.static_initializer_end_address,
                 file_id=entry.file_id,
                 flags=entry.flags,
-                compressed_offset=entry.compressed_offset,
+                compressed_size=entry.compressed_size,
                 is_compressed=entry.is_compressed,
                 has_auth_code=entry.has_auth_code,
                 file_start=fat.start_address,
@@ -94,7 +90,7 @@ def _build_overlay_infos(
     return overlays
 
 
-def read_nds_image(raw: BinaryView) -> Optional[NdsImage]:
+def read_nds_image(raw) -> Optional[NdsImage]:
     header = parse_header(raw)
     if header is None:
         return None
@@ -112,23 +108,22 @@ def read_nds_image(raw: BinaryView) -> Optional[NdsImage]:
         rom_size=header.arm9_size,
         ram_address=header.arm9_ram_address,
         entry_address=header.arm9_entry_address,
+        autoload_hook=header.arm9_autoload_hook,
     )
     arm7 = NdsBinary(
         rom_offset=header.arm7_rom_offset,
         rom_size=header.arm7_size,
         ram_address=header.arm7_ram_address,
         entry_address=header.arm7_entry_address,
+        autoload_hook=header.arm7_autoload_hook,
     )
-
-    arm9_overlays = _build_overlay_infos(raw, arm9_ovt, fat_entries, "ARM9")
-    arm7_overlays = _build_overlay_infos(raw, arm7_ovt, fat_entries, "ARM7")
 
     return NdsImage(
         raw=raw,
         header=header,
         arm9=arm9,
         arm7=arm7,
-        arm9_overlays=arm9_overlays,
-        arm7_overlays=arm7_overlays,
+        arm9_overlays=_build_overlay_infos(arm9_ovt, fat_entries),
+        arm7_overlays=_build_overlay_infos(arm7_ovt, fat_entries),
         fat_entries=fat_entries,
     )
