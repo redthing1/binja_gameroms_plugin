@@ -5,7 +5,6 @@ import json
 from typing import Optional
 
 from binaryninja import (
-    Architecture,
     BinaryViewType,
     SectionSemantics,
     SegmentFlag,
@@ -16,6 +15,7 @@ from binaryninja import (
     log_error,
 )
 
+from ...core.platform import select_arm_thumb_platforms
 from ...core.regions import RegionSpec
 from ...core.tags import add_tag
 from ...core.view_base import BaseRomView
@@ -144,28 +144,6 @@ def _hardware_regions(
     ]
 
 
-def _resolve_arch(cpu_name: str) -> Architecture | None:
-    candidates = (
-        ["armv5t", "armv5te", "armv5tej", "armv5", "armv7"]
-        if cpu_name == "ARM9"
-        else ["armv4t", "armv4", "armv5t", "armv5te", "armv5tej", "armv7"]
-    )
-    for name in candidates:
-        try:
-            return Architecture[name]
-        except KeyError:
-            continue
-    log_error(f"[NDS {cpu_name}] failed to resolve architecture")
-    return None
-
-
-def _resolve_thumb_arch() -> Architecture | None:
-    try:
-        return Architecture["thumb2"]
-    except KeyError:
-        return None
-
-
 def _platform_for_address(addr: int, arm_platform, thumb_platform):
     if (addr & 1) and thumb_platform is not None:
         return thumb_platform
@@ -251,15 +229,24 @@ class NdsViewBase(BaseRomView):
 
     def init(self) -> bool:
         try:
-            arch = _resolve_arch(self.cpu_name)
-            if arch is None:
+            if self.cpu_name == "ARM9":
+                arch, platform, thumb_platform, _ = select_arm_thumb_platforms(
+                    "nds-arm9",
+                    "nds-arm9-thumb",
+                    ["armv5t", "armv5te", "armv5tej", "armv5", "armv7"],
+                )
+            else:
+                arch, platform, thumb_platform, _ = select_arm_thumb_platforms(
+                    "nds-arm7",
+                    "nds-arm7-thumb",
+                    ["armv4t", "armv4", "armv5t", "armv5te", "armv5tej", "armv7"],
+                )
+            if arch is None or platform is None:
+                log_error(f"[NDS {self.cpu_name}] failed to resolve architecture")
                 return False
-            thumb_arch = _resolve_thumb_arch()
             self.arch = arch
-            self.platform = self.arch.standalone_platform
-            self._thumb_platform = (
-                thumb_arch.standalone_platform if thumb_arch is not None else None
-            )
+            self.platform = platform
+            self._thumb_platform = thumb_platform
 
             image = read_nds_image(self.raw)
             if image is None:
@@ -675,6 +662,9 @@ class NdsArm7View(NdsViewBase):
 
 def _on_nds_initial_analysis_complete(bv) -> None:
     if bv.file.has_database:
+        return
+    plat_name = bv.platform.name if bv.platform is not None else ""
+    if plat_name in ("nds-arm9", "nds-arm9-thumb", "nds-arm7", "nds-arm7-thumb"):
         return
     if bv.view_type == NdsArm9View.name:
         annotate_bios_swi_stubs(bv, "ARM9")

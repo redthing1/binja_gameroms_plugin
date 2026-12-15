@@ -3,7 +3,7 @@ from __future__ import annotations
 from binaryninja import SegmentFlag, SectionSemantics
 
 from ...core.regions import RegionSpec
-from .parse import GbaHeader
+from .parse import GBA_HEADER_MIN_SIZE, GbaHeader
 
 
 def gba_regions(header: GbaHeader) -> list[RegionSpec]:
@@ -26,7 +26,11 @@ def gba_regions(header: GbaHeader) -> list[RegionSpec]:
             name="EWRAM",
             vaddr=0x02000000,
             length=0x00040000,
-            flags=SegmentFlag.SegmentReadable | SegmentFlag.SegmentWritable,
+            flags=(
+                SegmentFlag.SegmentReadable
+                | SegmentFlag.SegmentWritable
+                | SegmentFlag.SegmentExecutable
+            ),
             section=".ewram",
             section_semantics=SectionSemantics.ReadWriteDataSectionSemantics,
             section_type="RAM",
@@ -37,7 +41,11 @@ def gba_regions(header: GbaHeader) -> list[RegionSpec]:
             name="IWRAM",
             vaddr=0x03000000,
             length=0x00008000,
-            flags=SegmentFlag.SegmentReadable | SegmentFlag.SegmentWritable,
+            flags=(
+                SegmentFlag.SegmentReadable
+                | SegmentFlag.SegmentWritable
+                | SegmentFlag.SegmentExecutable
+            ),
             section=".iwram",
             section_semantics=SectionSemantics.ReadWriteDataSectionSemantics,
             section_type="RAM",
@@ -87,19 +95,55 @@ def gba_regions(header: GbaHeader) -> list[RegionSpec]:
             section_type="RAM",
         )
     )
+
+    # Split ROM into .entry (4B branch), .header (0x04..0xC0), and .rom (0xC0..end).
+    # Keeping .rom executable with ReadOnlyDataSectionSemantics avoids blind linear
+    # sweeps over unpartitioned ROM graphics/audio assets while still permitting full
+    # reachable analysis and native IRQ/pointer-table discovery.
     regions.append(
         RegionSpec(
-            name="ROM",
+            name="ROM Entry",
             vaddr=0x08000000,
-            length=rom_size,
+            length=4,
             flags=SegmentFlag.SegmentReadable | SegmentFlag.SegmentExecutable,
             file_offset=0,
-            file_length=rom_size,
-            section=".text",
+            file_length=4,
+            section=".entry",
             section_semantics=SectionSemantics.ReadOnlyCodeSectionSemantics,
             section_type="ROM",
         )
     )
+    header_len = min(GBA_HEADER_MIN_SIZE, rom_size) - 4
+    if header_len > 0:
+        regions.append(
+            RegionSpec(
+                name="ROM Header",
+                vaddr=0x08000004,
+                length=header_len,
+                flags=SegmentFlag.SegmentReadable,
+                file_offset=4,
+                file_length=header_len,
+                section=".header",
+                section_semantics=SectionSemantics.ReadOnlyDataSectionSemantics,
+                section_type="ROM",
+            )
+        )
+    if rom_size > GBA_HEADER_MIN_SIZE:
+        body_len = rom_size - GBA_HEADER_MIN_SIZE
+        regions.append(
+            RegionSpec(
+                name="ROM",
+                vaddr=0x08000000 + GBA_HEADER_MIN_SIZE,
+                length=body_len,
+                flags=SegmentFlag.SegmentReadable | SegmentFlag.SegmentExecutable,
+                file_offset=GBA_HEADER_MIN_SIZE,
+                file_length=body_len,
+                section=".rom",
+                section_semantics=SectionSemantics.ReadOnlyDataSectionSemantics,
+                section_type="ROM",
+            )
+        )
+
     regions.append(
         RegionSpec(
             name="SRAM",

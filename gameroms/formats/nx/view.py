@@ -4,7 +4,6 @@ import json
 import struct
 
 from binaryninja import (
-    Architecture,
     SectionSemantics,
     SegmentFlag,
     Symbol,
@@ -14,6 +13,7 @@ from binaryninja import (
     log_warn,
 )
 
+from ...core.platform import select_platform
 from ...core.tags import add_tag
 from ...core.view_base import BaseRomView
 from .constants import NXEXE_HEADER_STRUCT, NXEXE_MAGIC, NXEXE_VERSION
@@ -78,10 +78,9 @@ class SwitchNxExeView(BaseRomView):
 
             arch_name = meta.get("arch", "aarch64")
             if arch_name == "aarch32":
-                self.arch = Architecture["armv7"]
+                self.arch, self.platform, _ = select_platform("nx-aarch32", "armv7")
             else:
-                self.arch = Architecture["aarch64"]
-            self.platform = self.arch.standalone_platform
+                self.arch, self.platform, _ = select_platform("nx-aarch64", "aarch64")
 
             base_addr = int(meta["base_addr"])
             text_off = int(meta["text_offset"])
