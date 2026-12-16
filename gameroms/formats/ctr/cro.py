@@ -272,6 +272,7 @@ try:
     )
 
     from ...core.platform import select_arm_thumb_platforms
+    from ...core.symbols import SymbolDemangler
     from ...core.tags import add_tag
     from ...core.view_base import BaseRomView
 
@@ -384,6 +385,8 @@ try:
                     if seg.seg_id == CRO_SEG_TEXT:
                         code_ranges.append([vaddr, vaddr + seg.size])
 
+                demangler = SymbolDemangler(self)
+
                 # Synthesize extern slots for named imports so analysts can browse module dependencies.
                 if cro.named_imports:
                     ext_base = cursor
@@ -401,7 +404,7 @@ try:
                     for idx, imp in enumerate(cro.named_imports):
                         slot = ext_base + idx * 4
                         self.define_auto_symbol(
-                            Symbol(SymbolType.ImportedFunctionSymbol, slot, imp.name)
+                            demangler.make_symbol(SymbolType.ImportedFunctionSymbol, slot, imp.name)
                         )
 
                 def _resolve_tag(tag: int) -> tuple[int, bool] | None:
@@ -445,12 +448,15 @@ try:
                         )
                         self.add_entry_point(addr, plat)
                         self.define_auto_symbol_and_var_or_function(
-                            Symbol(SymbolType.FunctionSymbol, addr, exp.name), plat=plat
+                            demangler.make_symbol(SymbolType.FunctionSymbol, addr, exp.name),
+                            plat=plat,
                         )
                         if first_entry is None:
                             first_entry = addr
                     else:
-                        self.define_auto_symbol(Symbol(SymbolType.DataSymbol, addr, exp.name))
+                        self.define_auto_symbol(
+                            demangler.make_symbol(SymbolType.DataSymbol, addr, exp.name)
+                        )
 
                 self._entry_point = first_entry if first_entry is not None else seg_bases.get(CRO_SEG_TEXT, CRO0_DEFAULT_LOAD_BASE)
                 if cro.module_name:

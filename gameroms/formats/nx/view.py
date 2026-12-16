@@ -14,6 +14,7 @@ from binaryninja import (
 )
 
 from ...core.platform import select_platform
+from ...core.symbols import SymbolDemangler
 from ...core.tags import add_tag
 from ...core.view_base import BaseRomView
 from .constants import NXEXE_HEADER_STRUCT, NXEXE_MAGIC, NXEXE_VERSION
@@ -186,7 +187,8 @@ class SwitchNxExeView(BaseRomView):
             relocs = parse_relocations(image, dyn_entries, base_addr, is_aarch32)
 
             dynsyms = parse_dynsym(image, dyn_entries, base_addr, is_aarch32)
-            sym_values = self._define_symbols(base_addr, dynsyms)
+            demangler = SymbolDemangler(self)
+            sym_values = self._define_symbols(base_addr, dynsyms, demangler)
 
             self._add_got_plt_sections(
                 base_addr, image, dyn_entries, relocs, mod0, is_aarch32
@@ -195,7 +197,7 @@ class SwitchNxExeView(BaseRomView):
             slots = apply_relocations(
                 self, relocs, sym_values.get, base_addr, is_aarch32
             )
-            self._define_import_slots(slots, dynsyms)
+            self._define_import_slots(slots, dynsyms, demangler)
 
             self._define_dynstr_strings(base_addr, image, dyn_entries)
             if not is_aarch32:
@@ -393,7 +395,12 @@ class SwitchNxExeView(BaseRomView):
                     self.define_data_var(addr, Type.array(Type.char(), length))
             cursor = end + 1
 
-    def _define_symbols(self, base_addr: int, symbols: list[ElfSymbol]) -> dict[int, int]:
+    def _define_symbols(
+        self,
+        base_addr: int,
+        symbols: list[ElfSymbol],
+        demangler: SymbolDemangler,
+    ) -> dict[int, int]:
         sym_values: dict[int, int] = {}
         undefined = [s for s in symbols if s.is_undef and s.name]
         ext_base = None
@@ -441,7 +448,7 @@ class SwitchNxExeView(BaseRomView):
                     else SymbolType.ImportedDataSymbol
                 )
                 self.define_auto_symbol_and_var_or_function(
-                    Symbol(sym_type, addr, sym.name),
+                    demangler.make_symbol(sym_type, addr, sym.name),
                     plat=self.platform,
                 )
             else:
@@ -454,19 +461,26 @@ class SwitchNxExeView(BaseRomView):
                 else:
                     sym_type = SymbolType.DataSymbol
                 self.define_auto_symbol_and_var_or_function(
-                    Symbol(sym_type, addr, sym.name),
+                    demangler.make_symbol(sym_type, addr, sym.name),
                     plat=self.platform,
                 )
         return sym_values
 
-    def _define_import_slots(self, slots: dict[int, int], symbols: list[ElfSymbol]) -> None:
+    def _define_import_slots(
+        self,
+        slots: dict[int, int],
+        symbols: list[ElfSymbol],
+        demangler: SymbolDemangler,
+    ) -> None:
         pointer = Type.pointer(self.arch, Type.void())
         const_pointer = Type.pointer(self.arch, Type.void(), const=True)
         for addr, index in slots.items():
             symbol = symbols[index]
             if symbol.is_undef:
                 self.define_auto_symbol(
-                    Symbol(SymbolType.ImportAddressSymbol, addr, symbol.name)
+                    demangler.make_symbol(
+                        SymbolType.ImportAddressSymbol, addr, symbol.name
+                    )
                 )
                 self.define_data_var(addr, pointer)
             else:

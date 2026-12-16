@@ -290,6 +290,31 @@ class ArmGameViewIntegrationTests(unittest.TestCase):
                 self.assertIn("CTR_IPC_CMD(0x0001, 1, 2)", hlil_txt)
                 self.assertIn("svcSendSyncRequest", hlil_txt)
 
+    def test_symbol_demangler_sets_short_full_raw_without_synthesized_this(self) -> None:
+        from gameroms.core.symbols import SymbolDemangler
+
+        code = struct.pack("<II", 0xD53BD060, 0xD65F03C0)  # mrs x0, tpidrro_el0 ; ret
+        opts = {
+            "loader.architecture": "aarch64",
+            "loader.platform": "nx-aarch64" if "nx-aarch64" in bn.Platform else "linux-aarch64",
+            "loader.imageBase": 0x7100000000,
+        }
+        with bn.load(code, update_analysis=False, options=opts) as bv:
+            demangler = SymbolDemangler(bv)
+            raw = "_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm"
+            sym = demangler.make_symbol(bn.SymbolType.FunctionSymbol, 0x7100000000, raw)
+            self.assertEqual(sym.short_name, "nn::sf::hipc::SendSyncRequest")
+            self.assertEqual(
+                sym.full_name,
+                "nn::sf::hipc::SendSyncRequest(nn::svc::Handle, void*, unsigned long)",
+            )
+            self.assertEqual(sym.raw_name, raw)
+            self.assertNotIn("this", sym.full_name)
+
+            plain = demangler.make_symbol(bn.SymbolType.FunctionSymbol, 0x7100000004, "memset")
+            self.assertEqual(plain.short_name, "memset")
+            self.assertEqual(plain.raw_name, "memset")
+
 
 if __name__ == "__main__":
     unittest.main()
