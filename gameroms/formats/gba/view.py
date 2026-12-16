@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from binaryninja import MetadataStoreFlag, Symbol, SymbolType, Type, log_error
+from binaryninja import MetadataStoreFlag, Settings, Symbol, SymbolType, Type, log_error
 
 from ...core.platform import select_platform
 from ...core.tags import add_tag
@@ -39,6 +39,12 @@ class GbaView(BaseRomView):
                 self.arch, Type.function(Type.void(), [])
             )
             self.define_data_var(GBA_IRQ_HANDLER, fn_ptr, "IRQ_HANDLER")
+
+            if not self.file.has_database:
+                settings = Settings()
+                settings.set_bool("analysis.rtti.rttiAnalysis", False, self)
+                settings.set_bool("analysis.rtti.vftAnalysis", False, self)
+                settings.set_bool("analysis.pointerSweep.autorun", False, self)
 
             if is_native and header.rom_size > GBA_HEADER_MIN_SIZE:
                 self.store_metadata(
