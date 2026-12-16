@@ -17,3 +17,5 @@ python3 ./tools/cxi_to_cxiexe.py -v -i <file.cxi>
 ```sh
 ./ctrtool --exefsdir=exefs_dir --decompresscode <content_file>
 ```
+
+standalone `.cro` (`CRO0`) dynamic modules can be opened directly.
