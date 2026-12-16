@@ -13,7 +13,7 @@ Supports a lot of major consoles now.
 + [x] PS3 (PlayStation 3) ELF ([guide](doc/guide_ps3.md)) (`ps3-ppu` / `ps3-spu`)
 + [x] 3DS (Nintendo 3DS) CXI / CRO0 ([guide](doc/guide_3ds.md)) (`ctr-arm11`)
 + [x] Switch (Nintendo Switch) NSO0 ([guide](doc/guide_switch.md)) (`nx-aarch64` / `nx-aarch32`)
-+ [x] Wii (Nintendo Wii) Executable ([guide](doc/guide_wii.md)) (`ppc_ps`)
++ [x] GameCube / Wii helpers ([guide](doc/guide_wii.md)) (`gamecube` / `wii` / `gc-dsp` / `wii-starlet` via `binja-wii-platform`)
 
 ## platform plugins
 
@@ -21,6 +21,7 @@ for much better architecture, ABI, syscall, and analysis support, install the co
 + [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform) for GBA, NDS, 3DS, and Switch (optional; falls back to stock BN platforms)
 + [binja-ps2psp-platform](https://github.com/redthing1/binja-ps2psp-platform) for PS2 EE, IOP, VU0/VU1, and PSP Allegrex/VFPU (required for PS2/PSP loading)
 + [binja-ps3-platform](https://github.com/redthing1/binja-ps3-platform) for PS3 PPU and SPU
++ [binja-wii-platform](https://github.com/redthing1/binja-wii-platform) for GameCube and Wii Gekko/Broadway, DSP, and Starlet (required for GC/Wii loading)
 
 ## usage
 
@@ -35,6 +36,8 @@ at the cost of having a slightly nonstandard format, we now are very space effic
 - [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform)
 - [binja-ps2psp-platform](https://github.com/redthing1/binja-ps2psp-platform)
 - [binja-ps3-platform](https://github.com/redthing1/binja-ps3-platform)
+- [binja-wii-platform](https://github.com/redthing1/binja-wii-platform)
+- [Dolphin](https://github.com/dolphin-emu/dolphin)
 - [Project_CTR](https://github.com/3DSGuy/Project_CTR)
 - [nstool](https://github.com/jakcron/nstool)
 - [pspdecrypt](https://github.com/redthing1/pspdecrypt)

@@ -1,15 +1,17 @@
 
-# guide: wii
+# guide: gamecube / wii
 
-extract disk image (`.iso`) using wit:
+install [binja-wii-platform](https://github.com/redthing1/binja-wii-platform) for native GameCube and Wii (`gamecube`, `wii`, `gc-dsp`, `wii-starlet`) loading and analysis.
+
+extract only the executables, relocatable modules, and DSP microcode from a disc image (`.iso`, `.gcm`, `.rvz`, `.wia`, `.wbfs`, `.ciso`, `.gcz`, `.nkit.iso`, `.tgc`), `.wad`, or extracted directory without unpacking the full disc:
 
 ```sh
-./wit EXTRACT "<iso>" -D <dump_dir>
+python3 tools/gcwii_prep.py --info game.rvz
+python3 tools/gcwii_prep.py game.rvz -o out/
+python3 tools/gcwii_prep.py game.wbfs -o out/ --keys keys.bin
+python3 tools/gcwii_prep.py game.rvz -o out/ --map symbols.map
 ```
 
-this should create a dir with `DATA/` and `UPDATE/`, each containing `sys/main.dol` (executable)
+RVZ and WIA images read decrypted Wii partitions directly with no key file. encrypted Wii ISO/WBFS/WAD inputs accept `--keys <keys.bin|keys.txt>`, `--common-key <hex>`, `--title-key <hex>`, or `WII_COMMON_KEY` / `WII_TITLE_KEY`.
 
-pack into a WIIEXE (`.wiiexe`) container:
-```sh
-python3 ./tools/wii_to_wiiexe.py -i <dump_dir>
-```
+open `main.dol`, `apploader.img`, `dsp/*.gcdsp`, `ios/*.elf`, or the multi-module `game.gcwii` bundle directly in Binary Ninja (pass `--extract-only` to write standalone `modules/*.rel`/`.rso`/`.sel` files instead of bundling).
