@@ -33,13 +33,28 @@ def parse_system_cnf(text: str) -> dict[str, str]:
 
 def extract_romdir(img_bytes: bytes) -> list[RomdirEntry]:
     """Extract files from a PS2 IOPRP*.IMG ROMDIR archive."""
-    reset_pos = img_bytes.find(b"RESET\x00\x00\x00\x00\x00")
-    if reset_pos < 0 or (reset_pos & 0xF) != 0:
+    reset_pos = -1
+    search_from = 0
+    while True:
+        cand = img_bytes.find(b"RESET\x00\x00\x00\x00\x00", search_from)
+        if cand < 0:
+            return []
+        if (cand & 0xF) == 0 and cand + 32 <= len(img_bytes):
+            if img_bytes[cand + 16 : cand + 26] == b"ROMDIR\x00\x00\x00\x00":
+                reset_pos = cand
+                break
+        search_from = cand + 1
+    if reset_pos < 0:
         return []
+
+    _, _, romdir_sz = struct.unpack_from("<10sHI", img_bytes, reset_pos + 16)
+    dir_end = len(img_bytes)
+    if romdir_sz >= 32 and (romdir_sz & 0xF) == 0:
+        dir_end = min(dir_end, reset_pos + romdir_sz)
 
     raw_entries: list[tuple[str, int, int]] = []
     pos = reset_pos
-    while pos + 16 <= len(img_bytes):
+    while pos + 16 <= dir_end:
         raw_name, ext_sz, file_sz = struct.unpack_from("<10sHI", img_bytes, pos)
         if raw_name == b"\x00" * 10 and ext_sz == 0 and file_sz == 0:
             break
@@ -95,7 +110,10 @@ def pack_ps2vu(
 
 def extract_vu_overlays_from_bv(bv: Any) -> list[tuple[str, bytes]]:
     """Build PS2VU containers from ps2psp.vu_overlays metadata on an opened PS2 EE BinaryView."""
-    overlays = bv.query_metadata("ps2psp.vu_overlays")
+    try:
+        overlays = bv.query_metadata("ps2psp.vu_overlays")
+    except KeyError:
+        return []
     if not overlays:
         return []
     raw = bv.parent_view or bv
@@ -103,12 +121,15 @@ def extract_vu_overlays_from_bv(bv: Any) -> list[tuple[str, bytes]]:
     for ov in overlays:
         size = int(ov.get("size", 0))
         foff = int(ov.get("file_offset", 0))
+        lma = int(ov.get("lma", 0))
         vma = int(ov.get("vma", 0))
         unit = int(ov.get("unit", 1))
         name = str(ov.get("name", f"vu_overlay_{len(results)}"))
-        if size < 8 or (size & 7) != 0:
+        if unit not in (0, 1) or size < 8 or (size & 7) != 0 or (vma & 7) != 0:
             continue
-        code = raw.read(foff, size)
+        code = raw.read(foff, size) if foff > 0 else b""
+        if len(code) != size and lma > 0:
+            code = bv.read(lma, size)
         if len(code) != size:
             continue
         results.append((name, pack_ps2vu(code, unit=unit, code_vma=vma)))
