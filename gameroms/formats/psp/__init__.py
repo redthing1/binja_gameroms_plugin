@@ -1,5 +1,6 @@
-from .annotate import register_psp_hooks
+from .prepare import classify_psp_executable, strip_sce_header
 
-register_psp_hooks()
-
-__all__ = ["register_psp_hooks"]
+__all__ = [
+    "classify_psp_executable",
+    "strip_sce_header",
+]
