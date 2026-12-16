@@ -461,6 +461,7 @@ class SwitchNxExeView(BaseRomView):
 
     def _define_import_slots(self, slots: dict[int, int], symbols: list[ElfSymbol]) -> None:
         pointer = Type.pointer(self.arch, Type.void())
+        const_pointer = Type.pointer(self.arch, Type.void(), const=True)
         for addr, index in slots.items():
             symbol = symbols[index]
             if symbol.is_undef:
@@ -468,6 +469,8 @@ class SwitchNxExeView(BaseRomView):
                     Symbol(SymbolType.ImportAddressSymbol, addr, symbol.name)
                 )
                 self.define_data_var(addr, pointer)
+            else:
+                self.define_data_var(addr, const_pointer)
 
     def _add_got_plt_sections(
         self,
@@ -497,7 +500,7 @@ class SwitchNxExeView(BaseRomView):
                     name=".got.plt",
                     start=base_addr + plt_got_start,
                     length=plt_got_end - plt_got_start,
-                    semantics=SectionSemantics.ReadWriteDataSectionSemantics,
+                    semantics=SectionSemantics.ReadOnlyDataSectionSemantics,
                     type="Data",
                 )
                 add_tag(self, base_addr + plt_got_start, "Region", "NX .got.plt")
@@ -535,7 +538,7 @@ class SwitchNxExeView(BaseRomView):
                 name=".got",
                 start=base_addr + got_start,
                 length=got_end - got_start,
-                semantics=SectionSemantics.ReadWriteDataSectionSemantics,
+                semantics=SectionSemantics.ReadOnlyDataSectionSemantics,
                 type="Data",
             )
             add_tag(self, base_addr + got_start, "Region", "NX .got")
