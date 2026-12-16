@@ -8,8 +8,8 @@ Supports a lot of major consoles now.
 
 + [x] GBA (GameBoy Advance) ROMs ([guide](doc/guide_gba.md)) (`gba-arm` / `armv4`)
 + [x] NDS (Nintendo DS) ROMs ([guide](doc/guide_nds.md)) (`nds-arm9` / `nds-arm7`)
-+ [x] PSP (PlayStation Portable) ELF ([guide](doc/guide_psp.md)) (`mipsel32`)
-+ [x] PS2 (PlayStation 2) ELF ([guide](doc/guide_ps2.md)) (`r5900l`)
++ [x] PSP (PlayStation Portable) helpers ([guide](doc/guide_psp.md)) (`psp-allegrex` via `binja-ps2psp-platform`)
++ [x] PS2 (PlayStation 2) helpers ([guide](doc/guide_ps2.md)) (`ps2-ee` / `ps2-iop` / `ps2-vu0` / `ps2-vu1` via `binja-ps2psp-platform`)
 + [x] PS3 (PlayStation 3) ELF ([guide](doc/guide_ps3.md)) (`ps3-ppu` / `ps3-spu`)
 + [x] 3DS (Nintendo 3DS) CXI / CRO0 ([guide](doc/guide_3ds.md)) (`ctr-arm11`)
 + [x] Switch (Nintendo Switch) NSO0 ([guide](doc/guide_switch.md)) (`nx-aarch64` / `nx-aarch32`)
@@ -19,6 +19,7 @@ Supports a lot of major consoles now.
 
 for much better architecture, ABI, syscall, and analysis support, install the companion native plugins:
 + [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform) for GBA, NDS, 3DS, and Switch (optional; falls back to stock BN platforms)
++ [binja-ps2psp-platform](https://github.com/redthing1/binja-ps2psp-platform) for PS2 EE, IOP, VU0/VU1, and PSP Allegrex/VFPU (required for PS2/PSP loading)
 + [binja-ps3-platform](https://github.com/redthing1/binja-ps3-platform) for PS3 PPU and SPU
 
 ## usage
@@ -32,6 +33,7 @@ at the cost of having a slightly nonstandard format, we now are very space effic
 ## references
 
 - [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform)
+- [binja-ps2psp-platform](https://github.com/redthing1/binja-ps2psp-platform)
 - [binja-ps3-platform](https://github.com/redthing1/binja-ps3-platform)
 - [Project_CTR](https://github.com/3DSGuy/Project_CTR)
 - [nstool](https://github.com/jakcron/nstool)
