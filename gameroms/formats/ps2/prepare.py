@@ -116,7 +116,7 @@ def extract_vu_overlays_from_bv(bv: Any) -> list[tuple[str, bytes]]:
         return []
     if not overlays:
         return []
-    raw = bv.parent_view or bv
+    raw = bv.parent_view
     results: list[tuple[str, bytes]] = []
     for ov in overlays:
         size = int(ov.get("size", 0))
@@ -127,7 +127,7 @@ def extract_vu_overlays_from_bv(bv: Any) -> list[tuple[str, bytes]]:
         name = str(ov.get("name", f"vu_overlay_{len(results)}"))
         if unit not in (0, 1) or size < 8 or (size & 7) != 0 or (vma & 7) != 0:
             continue
-        code = raw.read(foff, size) if foff > 0 else b""
+        code = raw.read(foff, size) if (raw is not None and foff > 0) else b""
         if len(code) != size and lma > 0:
             code = bv.read(lma, size)
         if len(code) != size:

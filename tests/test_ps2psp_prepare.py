@@ -36,8 +36,15 @@ class Ps2PrepareTests(unittest.TestCase):
 
         # False RESET marker before the real RESET + ROMDIR pair must be skipped cleanly.
         decoy = b"RESET\x00\x00\x00\x00\x00" + b"\x00" * 6
-        entries2 = extract_romdir(decoy + img)
+        romdir2 = (
+            struct.pack("<10sHI", b"RESET", 0, len(decoy))
+            + struct.pack("<10sHI", b"ROMDIR", 0, 64)
+            + struct.pack("<10sHI", b"TESTMOD", 0, 12)
+            + b"\x00" * 16
+        )
+        entries2 = extract_romdir(decoy + romdir2 + payload)
         self.assertEqual([e.name for e in entries2], ["RESET", "ROMDIR", "TESTMOD"])
+        self.assertEqual(entries2[2].data, b"\x7fELFABCDEFGH")
 
     def test_pack_ps2vu_header_and_validation(self):
         code = struct.pack("<II", 0x8000033C, 0x400002FF) * 2
@@ -96,9 +103,11 @@ class Ps2PrepareTests(unittest.TestCase):
             parent_view = None
 
             def query_metadata(self, key):
-                return [{"name": "vu0_fb", "file_offset": 0, "lma": 0x1000, "size": 16, "vma": 0, "unit": 0}]
+                return [{"name": "vu0_fb", "file_offset": 16, "lma": 0x1000, "size": 16, "vma": 0, "unit": 0}]
 
             def read(self, addr, size):
+                if addr == 16:
+                    raise AssertionError("must not read file_offset as virtual address when parent_view is None")
                 return code if addr == 0x1000 and size == 16 else b""
 
         fb_packed = extract_vu_overlays_from_bv(FallbackBv())

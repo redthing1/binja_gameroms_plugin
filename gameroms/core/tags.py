@@ -16,7 +16,6 @@ TAG_SPECS: dict[str, TagSpec] = {
     "Entry": TagSpec(name="Entry", icon="EN"),
     "MMIO": TagSpec(name="MMIO", icon="MM"),
     "Overlay": TagSpec(name="Overlay", icon="OV"),
-    "Vector": TagSpec(name="Vector", icon="VC"),
 }
 
 

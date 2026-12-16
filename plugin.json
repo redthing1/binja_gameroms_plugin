@@ -7,9 +7,7 @@
   "minimumBinaryNinjaVersion": 3164,
   "type": [
     "core",
-    "architecture",
-    "binaryview",
-    "ui"
+    "binaryview"
   ],
   "api": [
     "python3"
