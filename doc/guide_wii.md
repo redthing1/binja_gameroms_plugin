@@ -1,7 +1,7 @@
 
 # guide: wii
 
-extract disk image (`.iso`) using witL
+extract disk image (`.iso`) using wit:
 
 ```sh
 ./wit EXTRACT "<iso>" -D <dump_dir>

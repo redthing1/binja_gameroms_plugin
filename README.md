@@ -6,14 +6,20 @@ Supports a lot of major consoles now.
 
 ## features
 
-+ [x] GBA (GameBoy Advance) ROMs (`gba-arm` / `armv4`)
-+ [x] NDS (Nintendo DS) ROMs (`nds-arm9` / `nds-arm7`)
++ [x] GBA (GameBoy Advance) ROMs ([guide](doc/guide_gba.md)) (`gba-arm` / `armv4`)
++ [x] NDS (Nintendo DS) ROMs ([guide](doc/guide_nds.md)) (`nds-arm9` / `nds-arm7`)
 + [x] PSP (PlayStation Portable) ELF ([guide](doc/guide_psp.md)) (`mipsel32`)
-+ [x] PS2 (PlayStation 2) ELF (`r5900l`)
++ [x] PS2 (PlayStation 2) ELF ([guide](doc/guide_ps2.md)) (`r5900l`)
 + [x] PS3 (PlayStation 3) ELF ([guide](doc/guide_ps3.md)) (`ps3-ppu` / `ps3-spu`)
 + [x] 3DS (Nintendo 3DS) CXI / CRO0 ([guide](doc/guide_3ds.md)) (`ctr-arm11`)
 + [x] Switch (Nintendo Switch) NSO0 ([guide](doc/guide_switch.md)) (`nx-aarch64` / `nx-aarch32`)
 + [x] Wii (Nintendo Wii) Executable ([guide](doc/guide_wii.md)) (`ppc_ps`)
+
+## platform plugins
+
+for much better architecture, ABI, syscall, and analysis support, install the companion native plugins:
++ [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform) for GBA, NDS, 3DS, and Switch (optional; falls back to stock BN platforms)
++ [binja-ps3-platform](https://github.com/redthing1/binja-ps3-platform) for PS3 PPU and SPU
 
 ## usage
 
@@ -25,6 +31,8 @@ at the cost of having a slightly nonstandard format, we now are very space effic
 
 ## references
 
+- [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform)
+- [binja-ps3-platform](https://github.com/redthing1/binja-ps3-platform)
 - [Project_CTR](https://github.com/3DSGuy/Project_CTR)
 - [nstool](https://github.com/jakcron/nstool)
 - [pspdecrypt](https://github.com/redthing1/pspdecrypt)
