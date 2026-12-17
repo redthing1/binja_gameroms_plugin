@@ -54,6 +54,7 @@ def build_nxexe_v2(
     *,
     modules: list[NxBundleModule],
     is_aarch32: bool = False,
+    explicit_arch: bool = False,
     base_addr: int = 0,
     symbols: list[NxBundleSymbol] | None = None,
 ) -> bytes:
@@ -84,7 +85,7 @@ def build_nxexe_v2(
         payload_cursor = _align16(payload_cursor + len(m.payload))
 
     out = bytearray(payload_cursor)
-    hdr_flags = 1 if is_aarch32 else 0
+    hdr_flags = (1 if is_aarch32 else 0) | (2 if explicit_arch else 0)
     struct.pack_into(
         "<8sIIIIIIQ",
         out,

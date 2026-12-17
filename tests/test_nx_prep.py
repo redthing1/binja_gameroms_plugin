@@ -184,6 +184,23 @@ class NxPrepTests(unittest.TestCase):
             subprocess.run([sys.executable, str(tool), str(exefs), "-o", out_dir_arg], check=True, capture_output=True)
             self.assertTrue((tmp / "nx_out" / "exefs.nxexe").is_file())
 
+            # Verify explicit `--arch aarch32` / `--arch aarch64` sets explicit_arch flag bit 1
+            out_a32 = tmp / "forced32.nxexe"
+            subprocess.run(
+                [sys.executable, str(tool), "--arch", "aarch32", str(exefs), "-o", str(out_a32)],
+                check=True,
+                capture_output=True,
+            )
+            self.assertEqual(struct.unpack_from("<I", out_a32.read_bytes(), 12)[0], 3)
+
+            out_a64 = tmp / "forced64.nxexe"
+            subprocess.run(
+                [sys.executable, str(tool), "--arch", "aarch64", str(exefs), "-o", str(out_a64)],
+                check=True,
+                capture_output=True,
+            )
+            self.assertEqual(struct.unpack_from("<I", out_a64.read_bytes(), 12)[0], 2)
+
     def test_blz12_compressed_and_nm_symbol_map_and_zbic(self) -> None:
         # Real compressed BLZ-12 backward stream: 3 literals ('C','B','A') + 1 match (len=18 -> nibble 15, disp=3 -> raw 0)
         comp_payload = bytes([0x00, 0xF0, ord("A"), ord("B"), ord("C"), 0x10])

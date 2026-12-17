@@ -358,6 +358,7 @@ def _run(argv: list[str] | None = None) -> int:
     blob = build_nxexe_v2(
         modules=bundle_mods,
         is_aarch32=is_aarch32,
+        explicit_arch=args.arch != "auto",
         base_addr=args.base,
         symbols=symbols,
     )
