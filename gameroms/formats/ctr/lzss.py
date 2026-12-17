@@ -1,64 +1,74 @@
+"""Hardened 3DS / NDS 8-byte-footer Backward-LZ77 (BLZ) decompressor."""
+
 from __future__ import annotations
 
 import struct
 
+MAX_BLZ_OUTPUT = 64 * 1024 * 1024  # 64 MiB safety cap
 
-def lzss_decompressed_size(data: bytes) -> int:
+
+def lzss_decompress(data: bytes, *, max_out: int = MAX_BLZ_OUTPUT) -> bytes:
     if len(data) < 8:
-        raise ValueError("LZSS data too short")
-    original_bottom = struct.unpack_from("<I", data, len(data) - 4)[0]
-    return original_bottom + len(data)
+        raise ValueError("BLZ data too short (< 8 bytes)")
 
+    total = len(data)
+    top_and_bottom, extra = struct.unpack_from("<II", data, total - 8)
+    comp_size = top_and_bottom & 0x00FFFFFF
+    init_size = (top_and_bottom >> 24) & 0xFF
 
-def lzss_decompress(data: bytes) -> bytes:
-    if len(data) < 8:
-        raise ValueError("LZSS data too short")
+    if comp_size == 0:
+        return bytes(data)
+    if comp_size < 8 or comp_size > total:
+        raise ValueError(f"invalid BLZ comp_size 0x{comp_size:X} for input 0x{total:X}")
+    if init_size < 8 or init_size > comp_size:
+        raise ValueError(f"invalid BLZ init_size 0x{init_size:X}")
+    out_size = total + extra
+    if out_size > max_out:
+        raise ValueError(f"BLZ output size 0x{out_size:X} exceeds limit 0x{max_out:X}")
 
-    compressed_size = len(data)
-    buffertopandbottom = struct.unpack_from("<I", data, compressed_size - 8)[0]
-    original_bottom = struct.unpack_from("<I", data, compressed_size - 4)[0]
-    decompressed_size = original_bottom + compressed_size
+    prefix_len = total - comp_size
+    out = bytearray(out_size)
+    if prefix_len:
+        out[:prefix_len] = data[:prefix_len]
 
-    out = decompressed_size
-    index = compressed_size - ((buffertopandbottom >> 24) & 0xFF)
-    stopindex = compressed_size - (buffertopandbottom & 0xFFFFFF)
+    src = total - init_size
+    dst = out_size
+    src_min = prefix_len
+    dst_min = prefix_len
 
-    decompressed = bytearray(decompressed_size)
-    decompressed[:compressed_size] = data
-
-    while index > stopindex:
-        index -= 1
-        control = data[index]
-
-        for _ in range(8):
-            if index <= stopindex or index <= 0 or out <= 0:
+    while src > src_min and dst > dst_min:
+        src -= 1
+        flags = data[src]
+        for bit in range(8):
+            if dst <= dst_min:
+                break
+            if (flags & (0x80 >> bit)) == 0:
+                if src <= src_min:
+                    raise ValueError("BLZ literal read out of bounds")
+                src -= 1
+                dst -= 1
+                out[dst] = data[src]
+            else:
+                if src < src_min + 2:
+                    raise ValueError("BLZ match descriptor out of bounds")
+                src -= 1
+                hi = data[src]
+                src -= 1
+                lo = data[src]
+                length = ((hi >> 4) & 0x0F) + 3
+                disp = ((hi & 0x0F) << 8) | lo
+                offset = disp + 3
+                if dst < dst_min + length:
+                    raise ValueError("BLZ match writes past start of buffer")
+                for _ in range(length):
+                    ref = dst - 1 + offset
+                    if ref >= out_size:
+                        raise ValueError("BLZ match reference out of bounds")
+                    out[dst - 1] = out[ref]
+                    dst -= 1
+            if src == src_min:
                 break
 
-            if control & 0x80:
-                if index < 2:
-                    raise ValueError("LZSS out of bounds")
-
-                index -= 2
-                segment_offset = data[index] | (data[index + 1] << 8)
-                segment_size = ((segment_offset >> 12) & 0xF) + 3
-                segment_offset = (segment_offset & 0x0FFF) + 2
-
-                if out < segment_size:
-                    raise ValueError("LZSS out of bounds")
-
-                for _ in range(segment_size):
-                    if out + segment_offset >= decompressed_size:
-                        raise ValueError("LZSS out of bounds")
-                    byte_val = decompressed[out + segment_offset]
-                    out -= 1
-                    decompressed[out] = byte_val
-            else:
-                if out < 1:
-                    raise ValueError("LZSS out of bounds")
-                out -= 1
-                index -= 1
-                decompressed[out] = data[index]
-
-            control = (control << 1) & 0xFF
-
-    return bytes(decompressed)
+    if dst != dst_min:
+        raise ValueError(f"BLZ decompression ended prematurely ({dst - dst_min} bytes remaining)")
+    return bytes(out)

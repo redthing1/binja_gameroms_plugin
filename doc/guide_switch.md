@@ -1,24 +1,24 @@
 
 # guide: switch
 
-recommended: install [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform) for `nx-aarch64` / `nx-aarch32` support.
+install [binja-armgame-platform](https://github.com/redthing1/binja-armgame-platform) for native Switch (`nx-aarch64` / `nx-aarch32`) loading and analysis.
 
-you need [nstool](https://github.com/jakcron/nstool/)
+standalone `NSO0` (`main`, `sdk`, `subsdk*`, `rtld`), `NRO0`, and `KIP1` binaries open directly in Binary Ninja.
 
-extract NSP:
+for multi-NSO titles (ExeFS directory, `PFS0`, or `.nca`), pack modules into a single `.nxexe` bundle with cross-module `rtld` dynamic linking:
+
 ```sh
-./nstool -x extract_dir <file.nsp>
+python3 tools/nx_prep.py --info exefs/
+python3 tools/nx_prep.py exefs/ -o game.nxexe
+python3 tools/nx_prep.py exefs/ -o game.nxexe -m main -m sdk --map symbols.map
 ```
 
-extract NCA containing game files:
+for `.nsp`, `.nsz`, or `.xci` containers, extract the program `.nca` ExeFS with [nstool](https://github.com/redthing1/nstool):
+
 ```sh
-./nstool -x extract_dir <file.nca>
+nstool -k prod.keys -t nsp -x out/ game.nsp          # -t nsz for .nsz, -t xci for .xci (under out/secure/)
+nstool -k prod.keys -t nca -x /0/ exefs/ out/<program>.nca
+python3 tools/nx_prep.py exefs/ -o game.nxexe
 ```
 
-look for executables: `main`, `sdk`, `subsdk*`, `rtld`
-
-create NXEXE (`.nxexe`) for analysis (`-m` selects another module):
-```sh
-python3 ./tools/exefs_to_nxexe.py -i /path/to/exefs
-python3 ./tools/exefs_to_nxexe.py -i /path/to/exefs -m sdk
-```
+you can also pass a `.nca` directly to `tools/nx_prep.py --nstool nstool --keys prod.keys`. open the resulting `.nxexe` directly in Binary Ninja (`Switch NXEXE`).

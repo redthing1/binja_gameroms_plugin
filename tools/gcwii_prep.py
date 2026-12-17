@@ -699,7 +699,6 @@ def _run(argv: list[str] | None = None) -> int:
                 symbols=syms + extra_syms,
                 extra_elfs=[],
                 want_dsp=not args.no_dsp,
-                want_bundle=want_bundle,
                 bundle_path=bundle_path,
                 extract_only=args.extract_only,
                 force=args.force,

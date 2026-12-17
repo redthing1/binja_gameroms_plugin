@@ -1,3 +1,5 @@
+"""Raw LZ4 block decompressor for Switch NSO0 segments (uses lz4.block when available, fast pure-Python fallback)."""
+
 from __future__ import annotations
 
 
@@ -5,71 +7,83 @@ class Lz4DecompressionError(RuntimeError):
     pass
 
 
-def _read_length(src: bytes, idx: int, initial: int) -> tuple[int, int]:
-    length = initial
-    if length != 0xF:
-        return length, idx
+def _read_ext_len(src: bytes, pos: int, base: int) -> tuple[int, int]:
+    total = base
+    if base != 15:
+        return total, pos
+    n = len(src)
     while True:
-        if idx >= len(src):
-            raise Lz4DecompressionError("unexpected end of input while reading length")
-        b = src[idx]
-        idx += 1
-        length += b
-        if b != 0xFF:
+        if pos >= n:
+            raise Lz4DecompressionError("truncated LZ4 extended length")
+        b = src[pos]
+        pos += 1
+        total += b
+        if b != 255:
             break
-    return length, idx
+    return total, pos
 
 
 def decompress_block(src: bytes, out_size: int) -> bytes:
+    if out_size == 0:
+        return b""
+    try:
+        import lz4.block  # type: ignore[import-not-found]
+    except ImportError:
+        lz4 = None  # type: ignore[assignment]
+
+    if lz4 is not None:
+        try:
+            out = lz4.block.decompress(src, uncompressed_size=out_size)
+        except Exception as exc:
+            raise Lz4DecompressionError(f"LZ4 block decompression failed: {exc}") from exc
+        if len(out) != out_size:
+            raise Lz4DecompressionError(f"LZ4 output mismatch: got 0x{len(out):X}, expected 0x{out_size:X}")
+        return bytes(out)
+
     dst = bytearray(out_size)
-    src_idx = 0
-    dst_idx = 0
+    n = len(src)
+    si = 0
+    di = 0
 
-    while src_idx < len(src):
-        token = src[src_idx]
-        src_idx += 1
+    while si < n:
+        token = src[si]
+        si += 1
 
-        lit_len = token >> 4
-        lit_len, src_idx = _read_length(src, src_idx, lit_len)
-
-        if src_idx + lit_len > len(src):
-            raise Lz4DecompressionError("literal length exceeds input")
-        if dst_idx + lit_len > out_size:
-            raise Lz4DecompressionError("literal length exceeds output size")
-
+        lit_len, si = _read_ext_len(src, si, token >> 4)
+        if si + lit_len > n or di + lit_len > out_size:
+            raise Lz4DecompressionError("LZ4 literal out of bounds")
         if lit_len:
-            dst[dst_idx : dst_idx + lit_len] = src[src_idx : src_idx + lit_len]
-            src_idx += lit_len
-            dst_idx += lit_len
-
-        if src_idx >= len(src):
+            dst[di : di + lit_len] = src[si : si + lit_len]
+            si += lit_len
+            di += lit_len
+        if si >= n:
             break
 
-        if src_idx + 2 > len(src):
-            raise Lz4DecompressionError("missing match offset")
+        if si + 2 > n:
+            raise Lz4DecompressionError("LZ4 missing match offset")
+        offset = src[si] | (src[si + 1] << 8)
+        si += 2
+        if offset == 0 or offset > di:
+            raise Lz4DecompressionError(f"invalid LZ4 match offset {offset}")
 
-        offset = src[src_idx] | (src[src_idx + 1] << 8)
-        src_idx += 2
-        if offset == 0:
-            raise Lz4DecompressionError("invalid match offset 0")
-
-        match_len = token & 0x0F
-        match_len, src_idx = _read_length(src, src_idx, match_len)
+        match_len, si = _read_ext_len(src, si, token & 0x0F)
         match_len += 4
+        if di + match_len > out_size:
+            raise Lz4DecompressionError("LZ4 match exceeds output size")
 
-        if dst_idx - offset < 0:
-            raise Lz4DecompressionError("match offset before start of output")
-        if dst_idx + match_len > out_size:
-            raise Lz4DecompressionError("match length exceeds output size")
+        if offset >= match_len:
+            dst[di : di + match_len] = dst[di - offset : di - offset + match_len]
+        else:
+            # Overlapping RLE copy via doubling slice bursts
+            src_pos = di - offset
+            copied = 0
+            while copied < match_len:
+                step = min(offset, match_len - copied)
+                dst[di + copied : di + copied + step] = dst[src_pos : src_pos + step]
+                copied += step
+                offset = min(offset * 2, match_len)
+        di += match_len
 
-        # Copy with overlap handling
-        for i in range(match_len):
-            dst[dst_idx + i] = dst[dst_idx - offset + i]
-        dst_idx += match_len
-
-    if dst_idx != out_size:
-        raise Lz4DecompressionError(
-            f"decompressed size mismatch: got 0x{dst_idx:X} expected 0x{out_size:X}"
-        )
-
+    if di != out_size:
+        raise Lz4DecompressionError(f"LZ4 output mismatch: got 0x{di:X}, expected 0x{out_size:X}")
     return bytes(dst)

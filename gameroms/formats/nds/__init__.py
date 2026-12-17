@@ -1,1 +1,0 @@
-# NDS format package

@@ -1,134 +1,212 @@
+"""Switch NSO0, NRO0, and KIP1 parsers producing flat decompressed module images."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import struct
-from typing import Callable
 
+from .blz12 import blz12_decompress
+from .lz4 import decompress_block
+from .mod0 import detect_is_aarch32, parse_mod0
 
-NSO0_MAGIC = b"NSO0"
-
-
-@dataclass(frozen=True)
-class Nso0SectionHeader:
-    file_offset: int
-    memory_offset: int
-    decompressed_size: int
+_MAX_FLAT_SIZE = 512 * 1024 * 1024
 
 
 @dataclass(frozen=True)
-class Nso0Header:
-    version: int
-    flags: int
-    text: Nso0SectionHeader
-    rodata: Nso0SectionHeader
-    data: Nso0SectionHeader
-    module_offset: int
-    module_file_size: int
+class ParsedNxModule:
+    kind: int  # 1=NSO, 2=NRO, 3=KIP
+    name: str
+    flat: bytes
+    text_off: int
+    text_size: int
+    rodata_off: int
+    rodata_size: int
+    data_off: int
+    data_size: int
+    bss_off: int
     bss_size: int
-    build_id: bytes
-    compressed_text_size: int
-    compressed_rodata_size: int
-    compressed_data_size: int
-
-    def is_section_compressed(self, section_index: int) -> bool:
-        return bool(self.flags & (1 << section_index))
+    mod0_off: int
+    is_aarch32: bool
+    flag_aligned_header: bool = False
+    build_id: bytes = b"\x00" * 32
+    zbic_warning: bool = False
 
 
-class Nso0ParseError(RuntimeError):
-    pass
+def parse_nso0(data: bytes, name: str = "main", *, verify_hashes: bool = True) -> ParsedNxModule:
+    if len(data) < 0x100 or data[:4] != b"NSO0":
+        raise ValueError("not a valid NSO0 binary")
+    flags = struct.unpack_from("<I", data, 0x0C)[0]
+    zbic = bool(flags & 0x80)
+    if zbic and (flags & 0x07):
+        raise ValueError("NSO0 uses Switch 2 ZBIC compression (flags bit 7), which is not supported")
 
+    text_foff, text_moff, text_sz, mod_name_off = struct.unpack_from("<4I", data, 0x10)
+    ro_foff, ro_moff, ro_sz, mod_name_sz = struct.unpack_from("<4I", data, 0x20)
+    da_foff, da_moff, da_sz, bss_sz = struct.unpack_from("<4I", data, 0x30)
+    build_id = data[0x40:0x60]
+    text_csz, ro_csz, da_csz = struct.unpack_from("<3I", data, 0x60)
+    hashes = (data[0xA0:0xC0], data[0xC0:0xE0], data[0xE0:0x100])
 
-def _read_u32(blob: bytes, off: int) -> int:
-    return struct.unpack_from("<I", blob, off)[0]
+    if not name and mod_name_off > 0 and mod_name_sz > 0 and mod_name_off + mod_name_sz <= len(data):
+        name = data[mod_name_off : mod_name_off + mod_name_sz].split(b"\x00", 1)[0].decode("ascii", "replace")
+    if not name:
+        name = "main"
 
+    segs: list[tuple[int, bytes]] = []
+    specs = (
+        (0, text_foff, text_moff, text_csz, text_sz),
+        (1, ro_foff, ro_moff, ro_csz, ro_sz),
+        (2, da_foff, da_moff, da_csz, da_sz),
+    )
+    for idx, foff, moff, csz, dsz in specs:
+        if dsz == 0:
+            segs.append((moff, b""))
+            continue
+        if dsz > _MAX_FLAT_SIZE or moff + dsz > _MAX_FLAT_SIZE:
+            raise ValueError(f"NSO0 segment {idx} size 0x{dsz:X} exceeds 512 MiB limit")
+        compressed = bool(flags & (1 << idx))
+        src_len = csz if compressed else dsz
+        if foff + src_len > len(data):
+            raise ValueError(f"NSO0 segment {idx} exceeds file bounds")
+        raw_seg = data[foff : foff + src_len]
+        buf = decompress_block(raw_seg, dsz) if compressed else raw_seg
+        if verify_hashes and bool(flags & (1 << (idx + 3))):
+            if hashlib.sha256(buf).digest() != hashes[idx]:
+                raise ValueError(f"NSO0 segment {idx} SHA-256 verification failed")
+        segs.append((moff, buf))
 
-def _read_section(blob: bytes, off: int) -> Nso0SectionHeader:
-    file_offset, memory_offset, dec_size = struct.unpack_from("<III", blob, off)
-    return Nso0SectionHeader(file_offset, memory_offset, dec_size)
+    flat_end = max((moff + len(buf) for moff, buf in segs), default=0)
+    if flat_end > _MAX_FLAT_SIZE:
+        raise ValueError(f"NSO0 flat image size 0x{flat_end:X} exceeds 512 MiB limit")
+    flat = bytearray(flat_end)
+    for moff, buf in segs:
+        if buf:
+            flat[moff : moff + len(buf)] = buf
 
+    flat_b = bytes(flat)
+    mod0_off = (
+        struct.unpack_from("<I", flat_b, text_moff + 4)[0]
+        if text_moff + 8 <= len(flat_b)
+        else 0
+    )
+    m0 = parse_mod0(flat_b, text_moff + mod0_off) if mod0_off else None
+    is32 = detect_is_aarch32(flat_b, m0)
+    bss_off = da_moff + da_sz
+    if bss_sz == 0 and m0 is not None and m0.bss_end > m0.bss_start:
+        bss_off = m0.bss_start
+        bss_sz = m0.bss_end - m0.bss_start
 
-def parse_nso0_header(blob: bytes) -> Nso0Header:
-    if len(blob) < 0x6C:
-        raise Nso0ParseError("NSO0 file too small")
-    magic = blob[0:4]
-    if magic != NSO0_MAGIC:
-        raise Nso0ParseError("invalid NSO0 magic")
-
-    version = _read_u32(blob, 0x4)
-    flags = _read_u32(blob, 0xC)
-
-    text = _read_section(blob, 0x10)
-    module_offset = _read_u32(blob, 0x1C)
-    rodata = _read_section(blob, 0x20)
-    module_file_size = _read_u32(blob, 0x2C)
-    data = _read_section(blob, 0x30)
-    bss_size = _read_u32(blob, 0x3C)
-    build_id = blob[0x40:0x60]
-
-    compressed_text_size = _read_u32(blob, 0x60)
-    compressed_rodata_size = _read_u32(blob, 0x64)
-    compressed_data_size = _read_u32(blob, 0x68)
-
-    return Nso0Header(
-        version=version,
-        flags=flags,
-        text=text,
-        rodata=rodata,
-        data=data,
-        module_offset=module_offset,
-        module_file_size=module_file_size,
-        bss_size=bss_size,
+    return ParsedNxModule(
+        kind=1,
+        name=name,
+        flat=flat_b,
+        text_off=text_moff,
+        text_size=text_sz,
+        rodata_off=ro_moff,
+        rodata_size=ro_sz,
+        data_off=da_moff,
+        data_size=da_sz,
+        bss_off=bss_off,
+        bss_size=bss_sz,
+        mod0_off=mod0_off,
+        is_aarch32=is32,
         build_id=build_id,
-        compressed_text_size=compressed_text_size,
-        compressed_rodata_size=compressed_rodata_size,
-        compressed_data_size=compressed_data_size,
+        zbic_warning=zbic,
     )
 
 
-def extract_nso0_sections(
-    blob: bytes,
-    header: Nso0Header,
-    lz4_decompress: Callable[[bytes, int], bytes],
-) -> tuple[bytes, dict[str, int]]:
-    def _section_blob(section: Nso0SectionHeader, comp_size: int, idx: int) -> bytes:
-        if header.is_section_compressed(idx):
-            comp = blob[section.file_offset : section.file_offset + comp_size]
-            return lz4_decompress(comp, section.decompressed_size)
-        return blob[
-            section.file_offset : section.file_offset + section.decompressed_size
-        ]
+def parse_nro0(data: bytes, name: str = "nro") -> ParsedNxModule:
+    if len(data) < 0x80 or data[0x10:0x14] != b"NRO0":
+        raise ValueError("not a valid NRO0 binary")
+    mod0_off = struct.unpack_from("<I", data, 0x04)[0]
+    aligned_hdr = bool(struct.unpack_from("<I", data, 0x08)[0] & 1)
+    nro_size = struct.unpack_from("<I", data, 0x18)[0]
+    if nro_size < 0x80 or nro_size > len(data):
+        raise ValueError(f"invalid NRO0 size 0x{nro_size:X}")
+    text_off, text_sz = struct.unpack_from("<II", data, 0x20)
+    ro_off, ro_sz = struct.unpack_from("<II", data, 0x28)
+    da_off, da_sz = struct.unpack_from("<II", data, 0x30)
+    bss_sz = struct.unpack_from("<I", data, 0x38)[0]
+    build_id = data[0x40:0x60]
 
-    text_blob = _section_blob(header.text, header.compressed_text_size, 0)
-    rodata_blob = _section_blob(header.rodata, header.compressed_rodata_size, 1)
-    data_blob = _section_blob(header.data, header.compressed_data_size, 2)
-
-    max_end = max(
-        header.text.memory_offset + header.text.decompressed_size,
-        header.rodata.memory_offset + header.rodata.decompressed_size,
-        header.data.memory_offset + header.data.decompressed_size,
+    flat_b = bytes(data[:nro_size])  # trims trailing ASET bundle
+    m0 = parse_mod0(flat_b, mod0_off)
+    is32 = detect_is_aarch32(flat_b, m0)
+    return ParsedNxModule(
+        kind=2,
+        name=name,
+        flat=flat_b,
+        text_off=text_off,
+        text_size=text_sz,
+        rodata_off=ro_off,
+        rodata_size=ro_sz,
+        data_off=da_off,
+        data_size=da_sz,
+        bss_off=da_off + da_sz,
+        bss_size=bss_sz,
+        mod0_off=mod0_off,
+        is_aarch32=is32,
+        flag_aligned_header=aligned_hdr,
+        build_id=build_id,
     )
 
-    image = bytearray(max_end)
-    image[
-        header.text.memory_offset : header.text.memory_offset
-        + header.text.decompressed_size
-    ] = text_blob
-    image[
-        header.rodata.memory_offset : header.rodata.memory_offset
-        + header.rodata.decompressed_size
-    ] = rodata_blob
-    image[
-        header.data.memory_offset : header.data.memory_offset
-        + header.data.decompressed_size
-    ] = data_blob
 
-    meta = {
-        "text_offset": header.text.memory_offset,
-        "text_size": header.text.decompressed_size,
-        "rodata_offset": header.rodata.memory_offset,
-        "rodata_size": header.rodata.decompressed_size,
-        "data_offset": header.data.memory_offset,
-        "data_size": header.data.decompressed_size,
-    }
+def parse_kip1(data: bytes, name: str = "") -> ParsedNxModule:
+    if len(data) < 0x100 or data[:4] != b"KIP1":
+        raise ValueError("not a valid KIP1 binary")
+    hdr_name = data[0x04:0x10].split(b"\x00", 1)[0].decode("ascii", "replace")
+    flags = data[0x1F]
+    is_64 = bool(flags & 0x08)
 
-    return bytes(image), meta
+    secs = [struct.unpack_from("<4I", data, 0x20 + i * 16) for i in range(4)]
+    fpos = 0x100
+    bufs: list[bytes] = []
+    for i in range(3):
+        moff, dsz, csz, _attr = secs[i]
+        if dsz > _MAX_FLAT_SIZE or moff + dsz > _MAX_FLAT_SIZE:
+            raise ValueError(f"KIP1 section {i} size 0x{dsz:X} exceeds 512 MiB limit")
+        if csz > 0:
+            if fpos + csz > len(data):
+                raise ValueError(f"KIP1 section {i} truncated")
+            raw = data[fpos : fpos + csz]
+            fpos += csz
+            buf = blz12_decompress(raw) if (flags & (1 << i)) else raw
+            if len(buf) > _MAX_FLAT_SIZE or moff + len(buf) > _MAX_FLAT_SIZE:
+                raise ValueError(f"KIP1 section {i} decompressed size exceeds 512 MiB limit")
+        else:
+            buf = b""
+        if len(buf) < dsz:
+            buf = buf + (b"\x00" * (dsz - len(buf)))
+        bufs.append(buf)
+
+    flat_end = max((secs[i][0] + len(bufs[i]) for i in range(3)), default=0)
+    if flat_end > _MAX_FLAT_SIZE:
+        raise ValueError(f"KIP1 flat image size 0x{flat_end:X} exceeds 512 MiB limit")
+    flat = bytearray(flat_end)
+    for i in range(3):
+        if bufs[i]:
+            flat[secs[i][0] : secs[i][0] + len(bufs[i])] = bufs[i]
+    flat_b = bytes(flat)
+    text_moff = secs[0][0]
+    mod0_off = (
+        struct.unpack_from("<I", flat_b, text_moff + 4)[0]
+        if text_moff + 8 <= len(flat_b)
+        else 0
+    )
+    bss_off = secs[3][0] if secs[3][0] else (secs[2][0] + len(bufs[2]))
+    return ParsedNxModule(
+        kind=3,
+        name=name or hdr_name or "kip",
+        flat=flat_b,
+        text_off=secs[0][0],
+        text_size=len(bufs[0]),
+        rodata_off=secs[1][0],
+        rodata_size=len(bufs[1]),
+        data_off=secs[2][0],
+        data_size=len(bufs[2]),
+        bss_off=bss_off,
+        bss_size=secs[3][1],
+        mod0_off=mod0_off,
+        is_aarch32=not is_64,
+    )
